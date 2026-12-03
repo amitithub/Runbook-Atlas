@@ -1,95 +1,98 @@
 # Runbook Atlas
 
-[![CI Test & Deploy to GitHub Pages](https://github.com/username/runbook-atlas/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/username/runbook-atlas/actions/workflows/deploy-pages.yml)
+[![CI Test & Deploy to GitHub Pages](https://github.com/amitithub/Runbook-Atlas/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/amitithub/Runbook-Atlas/actions/workflows/deploy-pages.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-**Runbook Atlas** is an enterprise-ready, open-source technical reference and support workspace designed for IT administrators, SREs, and support engineers. It converts any technical topic—including **Tableau Next**, **Data 360**, **Salesforce CRM**, **Salesforce Platform Admin**, **Tableau Server**, and **Linux**—into a simplified, clutter-free operational runbook with dependencies, takeaways, limitations, copyable commands, interactive troubleshooting checklists, log directories, trusted official documentation and video links, a **1–10 confidence & sufficiency score**, full **CRUD management**, reusable **Email & Chat customer response templates**, **cross-device sync**, and a context-aware **multi-provider AI assistant**.
+**Runbook Atlas** is an enterprise technical reference, troubleshooting, and support response workspace built for SREs, IT administrators, and support engineers. It turns operational topics—such as **Tableau Next**, **Data 360**, **Salesforce CRM**, **Salesforce Platform Admin**, **Tableau Server**, and **Linux**—into structured runbooks with **Knowledge Base-first retrieval**, **inline SVG Flow & Visual Architecture diagrams**, **Chat & Email templates**, **Canned Comments**, **cross-device Firestore sync**, and configurable **AI Settings** powered exclusively by verified free-tier models (or custom endpoints).
 
 ---
 
-## 🎨 System Architecture & Request Flow
+## Documentation Index
+
+| Document | Scope |
+| :--- | :--- |
+| [README.md](./README.md) | Overview, system architecture, core features, and quick start |
+| [requirements.md](./requirements.md) | Tech stack, workspace modules, Knowledge Base, Templates, Canned Comments, and AI Settings specs |
+| [implementation_guide.md](./implementation_guide.md) | Implemented capabilities and Phase 2 enterprise roadmap |
+| [deployment.md](./deployment.md) | Container, Cloud Run, ECS, Azure Container Apps, and static GitHub Pages deployment |
+| [security_spec.md](./security_spec.md) | Firestore security rules, URL/SSRF guards, and BYOK storage model |
+| [troubleshooting.md](./troubleshooting.md) | Common runtime, AI provider, static-host (`405`), and Firestore sync resolutions |
+
+---
+
+## System Architecture & Request Flow
 
 ```mermaid
-graph TD
-    classDef client fill:#dbeafe,stroke:#1d4ed8,stroke-width:2px,color:#1e3a8a;
-    classDef sync fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d;
-    classDef gateway fill:#fae8ff,stroke:#9333ea,stroke-width:2px,color:#581c87;
-    classDef ai fill:#ffedd5,stroke:#ea580c,stroke-width:2px,color:#7c2d12;
-    classDef fallback fill:#fef9c3,stroke:#ca8a04,stroke-width:2px,color:#713f12;
-
-    subgraph Client ["💻 Client SPA (React 19 + TypeScript)"]
-        UI["🖥️ Runbook Library & CRUD Workspace"]
-        MM["📊 Mind Map & Mermaid Visualizer"]
-        TPL["✉️ Customer Response Templates Studio"]
-        AST["🤖 Slide-Over AI Assistant Drawer"]
+flowchart LR
+    subgraph Client["Client SPA (React 19 + Vite + TypeScript)"]
+        RB["Runbooks Workspace (Placeholder-First)"]
+        KB["Knowledge Base Studio (CRUD + AI Assist)"]
+        VIS["Visual Architecture & Flow Diagram (Inline SVG)"]
+        TPL["Chat & Email Templates + Canned Comments"]
+        AST["Slide-Over AI Assistant Drawer"]
+        SET["AI Settings (Live Free Model Discovery + BYOK)"]
     end
 
-    subgraph Sync ["☁️ Storage & Real-Time Sync"]
-        LS["💾 LocalStorage (Guest Mode)"]
-        FB["🔥 Firebase Auth & Cloud Firestore (/users/{uid}/...)"]
+    subgraph LocalOrCloud["Persistence & Sync"]
+        LS["Browser LocalStorage (Guest & Offline Cache)"]
+        FB["Firebase Auth + Cloud Firestore (/users/{uid}/...)"]
     end
 
-    subgraph Gateway ["🛡️ Express Security Gateway"]
-        ZOD["🔒 Zod Payload Validation & Rate Limiter"]
-        SSRF["🛡️ SSRF Guard & Trusted URL Allowlist"]
+    subgraph Gateway["Express Gateway (/api/*) or Direct BYOK Fallback"]
+        ZOD["Zod Validation & Rate Limiter"]
+        SSRF["SSRF Guard & Trusted URL Allowlist"]
+        ROUTER["Multi-Provider AI Router"]
     end
 
-    subgraph AI ["🧠 Multi-Provider AI Engine"]
-        PRIMARY["✨ Gemini Free Tier: gemini-4-hydrogen"]
-        OR["🌐 OpenRouter / Custom OpenAI-Compatible API"]
-    end
-
-    subgraph Fallback ["⚡ Resilience & Fallback"]
-        FB_LITE["🚀 Rate-Limit Fallback: gemini-3.1-flash-lite"]
-    end
-
-    UI --> LS
-    UI --> FB
-    UI --> ZOD
-    ZOD --> SSRF
-    SSRF --> PRIMARY
-    SSRF --> OR
-    PRIMARY -- "HTTP 429 / 503 (350ms backoff)" --> FB_LITE
-
-    class UI,MM,TPL,AST client;
-    class LS,FB sync;
-    class ZOD,SSRF gateway;
-    class PRIMARY,OR ai;
-    class FB_LITE fallback;
+    RB -->|"1. Check KB First"| KB
+    AST -->|"1. Check KB First"| KB
+    RB -->|"2. Generate if not in KB"| ZOD
+    AST -->|"2. Query if not in KB"| ZOD
+    KB -->|"AI Assist"| ZOD
+    SET -->|"Configures Provider, Free Model & Key"| ZOD
+    ZOD --> SSRF --> ROUTER
+    RB --> LS
+    RB --> FB
 ```
 
 ---
 
-## 🚀 Key Features (`F-01` – `F-15`)
+## Core Capabilities
 
-1. **Simplified Runbook Engine (`F-01`)**: Summaries, dependencies, features, takeaways, limitations, copyable commands, troubleshooting checklists, and log directories.
-2. **1–10 Confidence & Sufficiency Gate (`F-02`)**: Calibrated confidence score per response; flags *Needs More Details* with targeted follow-up questions whenever context is insufficient.
-3. **Trusted Official Docs & Videos (`F-03`)**: Server-side allowlist restricting external references strictly to official vendor domains (`help.tableau.com`, `help.salesforce.com`, `youtube.com`, `man7.org`, etc.).
-4. **Enterprise Presets (`F-04`)**: Pre-seeded starter guides for Tableau Next, Data 360, Salesforce CRM, Platform Admin, and Linux.
-5. **Full Runbook & Template CRUD (`F-05`, `F-07`)**: Create, read, update, and delete runbooks and reusable **Email & Chat customer response templates** with dynamic variable fill (`{{customer_name}}`, `{{product}}`, `{{summary}}`, `{{official_link}}`).
-6. **Mind Map & Mermaid Flowcharts (`F-06`)**: Interactive node mind map and live-rendered Mermaid flowchart per topic with SVG export.
-7. **Multi-Provider AI & Rate-Limit Fallback (`F-08`)**: Gemini free tier (`gemini-4-hydrogen` with automatic fallback to `gemini-3.1-flash-lite` on `429`/`503`), OpenRouter, and custom OpenAI-compatible providers managed via server secrets.
-8. **Slide-Over AI Assistant (`F-09`)**: Context-aware Q&A stream and **Diagnose Error Log** mode for pasting raw stack traces.
-9. **Cross-Device Cloud Sync (`F-11`)**: Firebase Google Sign-In syncing data across desktop and mobile browsers.
-10. **GitHub Pages CI/CD Automation (`F-15`)**: Automated GitHub Actions workflow testing, building, and deploying the static SPA.
+| Area | Summary |
+| :--- | :--- |
+| **Knowledge Base-First Retrieval** | Before calling any AI model (`Generate Guide`, `Ask AI about this`, or `Ask Assistant`), Runbook Atlas searches your Knowledge Base (`findBestKnowledgeMatch`) and loads matching entries directly on screen with zero AI latency or token cost. |
+| **Knowledge Base Studio** | Full CRUD for entries with **Topic Name**, **Summary**, **Help Article (URL)**, optional **Commands & Reference Snippets**, and inline **AI Assist** to draft or refine summaries and commands. |
+| **Placeholder-First Runbooks** | Default view and post-sign-in workspace stay clean with placeholder inputs only (no auto-populated previous runbooks or auto-seeded cloud clutter). Includes saved-library sidebar search, `+ Manual` creation, OS filtering, interactive checklists, and Markdown/Print export. |
+| **Visual Architecture & Flow Diagram** | Renders sanitized inline `<svg>` Mermaid flowcharts (Horizontal `LR` / Vertical `TD`, zoom `70%–160%`, SVG/Mermaid export) alongside a 6-domain **Visual Architecture** card view, auto-selecting the best representation per topic. |
+| **Chat & Email Templates + Canned Comments** | Dedicated **Chat & Email Templates** (`Name`, `Use Case`, `Channel`, `Context`, `Email Subject`, `Sample Template`, placeholder-only live variables) separated from quick **Canned Comments** (full CRUD, search, one-click copy). |
+| **AI Settings (Live Free Models & BYOK)** | Centralized **AI Settings** modal supporting **Google Gemini (Free Tier)**, **OpenRouter (Free Models Only)** with live `$0`-only catalog auto-refresh (`https://openrouter.ai/api/v1/models`), and **Custom OpenAI-Compatible** endpoints. Includes automatic `405` static-host BYOK fallback and `openrouter/free` / offline blueprint resilience. |
+| **Browser Companion** | Manifest V3 starter download (`manifest.json`, `popup.html`) and zero-install Bookmarklet in the **Extensions** tab. |
 
 ---
 
-## 🛠️ Quick Start & Development
+## Quick Start & Commands
 
 ```bash
 # 1. Install dependencies
-npm install
+npm ci
 
-# 2. Copy environment template
+# 2. Optional: configure server-side secrets for local Express proxy
 cp .env.example .env
 
-# 3. Start full-stack development server on port 3000
+# 3. Start full-stack server (Express API + Vite HMR on http://localhost:3000)
 npm run dev
 
-# 4. Run automated unit and integration tests
+# 4. Run unit & integration tests (Vitest + Supertest)
 npm test
 
-# 5. Build static bundle for production / GitHub Pages
+# 5. TypeScript & Firestore security rules lint
+npm run lint
+npm run lint:rules
+
+# 6. Build static production bundle (dist/)
 npm run build
 ```
+
+> [!TIP]
+> On static hosting (e.g., GitHub Pages without a backend proxy), configure your provider, free model, and API key in **AI Settings** in the top bar—requests automatically route via direct browser BYOK fallback without hitting `405 Method Not Allowed`.

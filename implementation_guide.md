@@ -1,32 +1,33 @@
-# Runbook Atlas — Implementation & Future Expansion Guide
+# Runbook Atlas — Implementation & Roadmap Guide
 
-This guide outlines the architectural roadmap and subsequent engineering phases for scaling **Runbook Atlas** in an enterprise environment.
-
-## Phase 1: Core Operational MVP (Completed)
-- [x] **Simplified Runbook Engine (`F-01`)**: Instant generation of structured summaries, dependencies, features, takeaways, limitations, commands, troubleshooting, and log paths.
-- [x] **Confidence Scoring & Sufficiency Gate (`F-02`)**: 1–10 response scoring with automatic fallback to clarification questions when user context is insufficient.
-- [x] **Trusted Official Sources (`F-03`)**: Curated HTTPS domain allowlist for Tableau, Salesforce, Linux, and developer documentation and videos.
-- [x] **Full CRUD & Templates (`F-05`, `F-07`)**: Complete CRUD for runbooks and reusable Email/Chat customer response templates with live variable interpolation (`{{customer_name}}`, `{{product}}`, `{{summary}}`, `{{official_link}}`).
-- [x] **Mind Map & Mermaid Flowcharts (`F-06`)**: Interactive node mind map and live-rendered Mermaid flowchart per topic with SVG export.
-- [x] **Multi-Provider AI Gateway & BYOK (`F-08`, `F-15`)**: Gemini free-tier default with automatic `429`/`503` rate-limit fallback (`gemini-4-hydrogen` → `gemini-3.1-flash-lite`), OpenRouter, custom OpenAI-compatible providers, and in-app BYOK settings modal.
-- [x] **Cross-Device Cloud Sync (`F-11`)**: Firebase Google Sign-In and Cloud Firestore owner-only real-time synchronization.
-- [x] **Browser Extensions & Bookmarklet (`F-14`)**: Compatibility matrix across Chrome, Edge, Firefox, Safari, and IE (EoL), plus downloadable Manifest V3 starter bundle.
-- [x] **Text-to-Speech (TTS)**: Browser Web Speech API reader for runbook summaries and assistant answers.
+This document tracks the implemented architecture of **Runbook Atlas** and the recommended next phases for enterprise scaling.
 
 ---
 
-## Phase 2: Enterprise Scaling & Next Steps (Recommended Roadmap)
+## Phase 1: Operational Platform (Completed)
 
-### 1. Webhook & Ticketing Integrations (`F-16`)
-- **Objective**: Connect Runbook Atlas directly to enterprise support ticketing systems (Salesforce Service Cloud, ServiceNow, Zendesk, Jira Service Management).
-- **Implementation**: Add an export action on every runbook to create a Jira ticket or Salesforce case pre-populated with the troubleshooting checklist and trusted help links.
+- [x] **Structured Runbook Engine**: Generates and manages summaries, dependencies, core features, takeaways, limitations, expected behavior status, OS-scoped commands, interactive checklists, and log directories.
+- [x] **Knowledge Base-First Retrieval & AI Assist**: Checks local/cloud Knowledge Base entries before invoking any AI model; includes `Topic Name`, `Summary`, `Help Article (URL)`, `Commands`, full CRUD, and inline `AI Assist`.
+- [x] **Placeholder-First Workspace**: Default Runbooks canvas and freshly signed-in accounts start cleanly with placeholder inputs instead of auto-populating previous runbooks or sample data.
+- [x] **Inline SVG Flow & Visual Architecture**: Sanitized inline `<svg>` Mermaid renderer (`Horizontal`/`Vertical`, zoom, `.svg` export) paired with a 6-domain **Visual Architecture** view, auto-selected per topic.
+- [x] **Separated Chat/Email Templates & Canned Comments**: Distinct workflows for **Chat & Email Templates** (`Name`, `Use Case`, `Channel`, `Context`, `Sample Template`) and **Canned Comments** (`Title`, `Category`, `Comment Text`) with one-click copy.
+- [x] **Centralized AI Settings & Live Free Models**: Single **AI Settings** dialog with auto-updated `$0` free-only OpenRouter discovery, free-tier Gemini Flash defaults, custom HTTPS provider support, persistent browser BYOK storage, and automatic `405` / `openrouter/free` fallback.
+- [x] **Cross-Device Cloud Sync**: Firebase Google Sign-In and Firestore synchronization with compatibility handling for deployed security rules.
+- [x] **Browser Companion**: Downloadable Manifest V3 starter (`manifest.json` + `popup.html`) and `?q=` Bookmarklet.
+- [x] **Automated Verification**: Vitest unit & Supertest integration suites, `tsc --noEmit`, and `eslint firestore.rules`.
 
-### 2. Team Workspace & Role-Based Access Control (`F-17`)
-- **Objective**: Allow organizations to group engineers into shared teams (e.g., `Tableau Tier-2 Support`, `Salesforce SREs`).
-- **Implementation**: Extend Firestore security rules (`/teams/{teamId}/runbooks/{id}`) to permit read/write access for verified members of the organization domain.
+---
 
-### 3. Local Vector RAG Indexing (`F-18`)
-- **Objective**: Index internal company markdown runbooks and Confluence pages locally using `@google/genai` embeddings (`gemini-embedding-2`) for hybrid offline semantic search.
+## Phase 2: Enterprise Expansion Roadmap
 
-### 4. Automated Extension Publishing (`F-19`)
-- **Objective**: Publish the compiled Manifest V3 companion extension to the Chrome Web Store and Firefox Add-ons marketplace for one-click enterprise installation.
+### 1. Ticketing & Incident Webhooks
+- Push runbook summaries, verification commands, and canned replies directly into Salesforce Service Cloud, Jira Service Management, or ServiceNow tickets.
+
+### 2. Shared Team Workspaces & RBAC
+- Extend `/users/{userId}/...` Firestore paths to `/teams/{teamId}/...` collections with domain-verified team membership and read/editor roles.
+
+### 3. Semantic Vector Search Across Internal Docs
+- Index internal markdown runbooks and post-mortems locally using embeddings for hybrid semantic retrieval alongside exact Knowledge Base keyword matching.
+
+### 4. Packaged Browser Extension Publishing
+- Automate signing and publishing of the Manifest V3 companion bundle for Chrome Web Store and Mozilla Add-ons.

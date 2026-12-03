@@ -108,3 +108,5 @@ az container app create \
 ## 🌐 5. GitHub Pages (Static Frontend Hosting)
 
 For static hosting of the React SPA (with local storage or Firestore client sync), the included GitHub Actions workflow (`.github/workflows/deploy-pages.yml`) automatically compiles and deploys on every push to `main`.
+
+- **Knowledge Base & Offline Resilience**: Saved Knowledge Base matches resolve locally before calling AI. If no backend proxy (`VITE_API_BASE_URL`) is attached, users can configure a free-tier key in **AI Settings** for direct browser BYOK requests or rely on local blueprint synthesis without hitting `405` errors.
