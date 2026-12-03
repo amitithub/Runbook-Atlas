@@ -21,9 +21,10 @@ export interface ModelOption {
 
 export const PROVIDER_MODEL_PRESETS: Record<ProviderId, ModelOption[]> = {
   gemini: [
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Free Tier · Fast)' },
     { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Free Tier · Ultra-Fast)' },
     { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Free Tier)' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Free Tier)' },
+    { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (Free Tier)' },
   ],
   openrouter: [
     { id: 'openrouter/free', label: 'OpenRouter Free Auto-Router (Fastest Free)' },
@@ -150,17 +151,29 @@ export async function fetchLiveFreeModels(
           const id = (m.name || '').replace(/^models\//, '');
           const methods = m.supportedGenerationMethods || [];
           if (!id || !methods.includes('generateContent')) return false;
-          // Keep free-tier Flash / Flash-Lite text models only; exclude paid Pro/Ultra/Hydrogen/media models
-          const isFlash = /gemini-.*flash/i.test(id);
+          // Keep free-tier Flash / Flash-Lite / Gemma text models; exclude paid Pro/Ultra/Hydrogen/media models
+          const isFreeCandidate = /gemini-.*flash|gemma-.*it/i.test(id);
           const isExcluded = /pro|ultra|hydrogen|image|imagen|veo|tts|audio|embedding|robotics|computer-use|exp/i.test(
             id
           );
-          return isFlash && !isExcluded;
+          return isFreeCandidate && !isExcluded;
         })
         .map((m) => {
           const id = (m.name || '').replace(/^models\//, '');
           return { id, label: `${m.displayName || id} (Free Tier)` };
         });
+
+      freeGemini.sort((a, b) => {
+        const rank = (id: string) =>
+          id === 'gemini-2.5-flash-lite'
+            ? 0
+            : id === 'gemini-2.0-flash'
+            ? 1
+            : id === 'gemini-2.5-flash'
+            ? 2
+            : 3;
+        return rank(a.id) - rank(b.id);
+      });
 
       const result = freeGemini.length > 0 ? freeGemini : PROVIDER_MODEL_PRESETS.gemini;
       if (typeof localStorage !== 'undefined') {
@@ -318,6 +331,195 @@ function safeParseJson<T>(raw: string): T {
   return JSON.parse(cleaned) as T;
 }
 
+const DIRECT_TIMEOUT_MS = 90_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = DIRECT_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutError = new Error(
+    `Request timed out after ${Math.round(timeoutMs / 1000)}s. Try a faster model or OpenRouter Free Auto-Router in AI Settings.`
+  );
+  const timer = setTimeout(() => {
+    try {
+      controller.abort(timeoutError);
+    } catch {
+      controller.abort();
+    }
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    const errObj = err as { name?: string; message?: string } | undefined;
+    const isAbort =
+      controller.signal.aborted ||
+      errObj?.name === 'AbortError' ||
+      (typeof errObj?.message === 'string' && /aborted without reason/i.test(errObj.message));
+    if (isAbort) {
+      throw timeoutError;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function verifyProviderConnection(params: {
+  provider: ProviderId;
+  apiKey: string;
+  baseUrl?: string;
+  model?: string;
+}): Promise<{ ok: boolean; message: string; resolvedModel?: string }> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    return { ok: false, message: 'Connection failed: API key is required.' };
+  }
+
+  try {
+    if (params.provider === 'gemini') {
+      const modelsRes = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+        { method: 'GET' },
+        20_000
+      );
+      if (!modelsRes.ok) {
+        const txt = await modelsRes.text().catch(() => '');
+        return {
+          ok: false,
+          message: `Connection failed (${modelsRes.status}): ${txt.slice(0, 140) || 'Invalid Gemini API key.'}`,
+        };
+      }
+
+      const candidates = Array.from(
+        new Set(
+          [
+            params.model?.trim(),
+            'gemini-2.5-flash-lite',
+            'gemini-2.0-flash',
+            'gemini-2.5-flash',
+            'gemini-3.1-flash-lite',
+          ].filter((m): m is string => Boolean(m))
+        )
+      );
+
+      let lastStatus = 0;
+      let lastDetail = '';
+      for (const candidate of candidates) {
+        const probeRes = await fetchWithTimeout(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: 'OK' }] }],
+              generationConfig: { maxOutputTokens: 4 },
+            }),
+          },
+          20_000
+        );
+        if (probeRes.ok) {
+          return {
+            ok: true,
+            message: `Connection successful (${candidate})`,
+            resolvedModel: candidate,
+          };
+        }
+        lastStatus = probeRes.status;
+        lastDetail = await probeRes.text().catch(() => '');
+        if (lastStatus === 401 || lastStatus === 403 || lastStatus === 400) {
+          return {
+            ok: false,
+            message: `Connection failed (${lastStatus}): Invalid Gemini API key or access denied.`,
+          };
+        }
+      }
+
+      if (lastStatus === 402) {
+        return {
+          ok: false,
+          message:
+            'Connection failed (402): Prepayment credits depleted on this Google AI Studio project. Switch to OpenRouter (Free Models Only) or check AI Studio billing.',
+        };
+      }
+
+      return {
+        ok: false,
+        message: `Connection failed (${lastStatus || 'error'}): ${lastDetail.slice(0, 140) || 'No working Gemini model available.'}`,
+      };
+    }
+
+    if (params.provider === 'openrouter') {
+      const res = await fetchWithTimeout(
+        'https://openrouter.ai/api/v1/auth/key',
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${apiKey}` },
+        },
+        20_000
+      );
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        return {
+          ok: false,
+          message: `Connection failed (${res.status}): ${txt.slice(0, 140) || 'Invalid OpenRouter API key.'}`,
+        };
+      }
+      return {
+        ok: true,
+        message: 'Connection successful',
+        resolvedModel: params.model?.trim() || 'openrouter/free',
+      };
+    }
+
+    const baseUrl = (params.baseUrl || '').trim();
+    if (!isPublicSafeHttpsUrl(baseUrl)) {
+      return {
+        ok: false,
+        message: 'Connection failed: Custom Base URL must be a valid public HTTPS endpoint.',
+      };
+    }
+    const customModel = params.model?.trim() || '';
+    if (!customModel) {
+      return {
+        ok: false,
+        message: 'Connection failed: Model name is required for Custom provider.',
+      };
+    }
+    const res = await fetchWithTimeout(
+      `${baseUrl.replace(/\/$/, '')}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: customModel,
+          max_tokens: 4,
+          messages: [{ role: 'user', content: 'OK' }],
+        }),
+      },
+      20_000
+    );
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      return {
+        ok: false,
+        message: `Connection failed (${res.status}): ${txt.slice(0, 140) || 'Authentication or endpoint check failed.'}`,
+      };
+    }
+    return { ok: true, message: 'Connection successful', resolvedModel: customModel };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `Connection failed: ${err instanceof Error ? err.message : 'Network error.'}`,
+    };
+  }
+}
+
 async function callDirectByok(params: {
   byok: SessionByokConfig;
   modelOverride?: string;
@@ -328,13 +530,21 @@ async function callDirectByok(params: {
   const preferredModel = modelOverride?.trim() || byok.model?.trim();
 
   if (byok.provider === 'gemini') {
-    const candidates = preferredModel
-      ? [preferredModel]
-      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite'];
+    const candidates = Array.from(
+      new Set(
+        [
+          preferredModel,
+          'gemini-2.5-flash-lite',
+          'gemini-2.0-flash',
+          'gemini-2.5-flash',
+          'gemini-3.1-flash-lite',
+        ].filter((m): m is string => Boolean(m))
+      )
+    );
 
     const invokeGeminiRest = async (model: string): Promise<string> => {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(byok.apiKey)}`;
-      const res = await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -345,14 +555,8 @@ async function callDirectByok(params: {
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        const hint =
-          res.status === 402
-            ? ' — try selecting a free-tier model (e.g., gemini-2.5-flash) in the Model selector or check AI Studio billing.'
-            : res.status === 404
-            ? ' — try selecting a different model in the Model selector.'
-            : '';
         const err = new Error(
-          `Gemini API error (${res.status}) on "${model}": ${errText.slice(0, 180)}${hint}`
+          `Gemini API error (${res.status}) on "${model}": ${errText.slice(0, 180)}`
         ) as Error & { status?: number };
         err.status = res.status;
         throw err;
@@ -374,10 +578,16 @@ async function callDirectByok(params: {
       } catch (err) {
         lastErr = err;
         const status = (err as { status?: number })?.status;
-        if (status !== 429 && status !== 503 && status !== 404) {
+        if (status !== 402 && status !== 429 && status !== 503 && status !== 404) {
           throw err;
         }
       }
+    }
+    const lastStatus = (lastErr as { status?: number })?.status;
+    if (lastStatus === 402) {
+      throw new Error(
+        'Gemini API error (402): Prepayment credits are depleted on this Google AI Studio project. Switch to OpenRouter (Free Models Only) in AI Settings or manage billing in AI Studio.'
+      );
     }
     throw lastErr instanceof Error ? lastErr : new Error('Gemini API request failed.');
   }
@@ -400,46 +610,39 @@ async function callDirectByok(params: {
 
   const endpoint = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
   const invokeOpenAiCompatible = async (targetModel: string): Promise<string> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45_000);
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${byok.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: targetModel,
-          temperature: 0.2,
-          max_tokens: 2200,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: systemInstruction },
-            { role: 'user', content: prompt },
-          ],
-        }),
-      });
+    const res = await fetchWithTimeout(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${byok.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: targetModel,
+        temperature: 0.2,
+        max_tokens: 2200,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemInstruction },
+          { role: 'user', content: prompt },
+        ],
+      }),
+    });
 
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        const err = new Error(
-          `Provider API error (${res.status}) on "${targetModel}": ${errText.slice(0, 180)}`
-        ) as Error & { status?: number };
-        err.status = res.status;
-        throw err;
-      }
-
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const text = data.choices?.[0]?.message?.content?.trim();
-      if (!text) throw new Error('Provider returned an empty response.');
-      return text;
-    } finally {
-      clearTimeout(timer);
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const err = new Error(
+        `Provider API error (${res.status}) on "${targetModel}": ${errText.slice(0, 180)}`
+      ) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
     }
+
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = data.choices?.[0]?.message?.content?.trim();
+    if (!text) throw new Error('Provider returned an empty response.');
+    return text;
   };
 
   try {

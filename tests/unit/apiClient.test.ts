@@ -6,6 +6,7 @@ import {
   saveSessionByokConfig,
   sendAssistantApi,
   StaticBackendUnavailableError,
+  verifyProviderConnection,
 } from '../../src/services/apiClient';
 
 const storageMap = new Map<string, string>();
@@ -275,5 +276,178 @@ describe('apiClient 405 static-host handling & BYOK fallback', () => {
 
     expect(reply.modelUsed).toBe('openrouter/free');
     expect(reply.usedFallback).toBe(true);
+  });
+
+  it('verifies Gemini connection, falls back from 402 to gemini-2.5-flash-lite, and fails cleanly on invalid keys', async () => {
+    const okFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ models: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { code: 402, message: 'Prepayment credits are depleted.' } }),
+          { status: 402, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', okFetch);
+
+    const okResult = await verifyProviderConnection({
+      provider: 'gemini',
+      apiKey: 'AIzaTestKey123',
+      model: 'gemini-2.5-flash',
+    });
+    expect(okResult.ok).toBe(true);
+    expect(okResult.resolvedModel).toBe('gemini-2.5-flash-lite');
+    expect(okResult.message).toMatch(/Connection successful/i);
+
+    const invalidFetch = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 401, message: 'API key not valid' } }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', invalidFetch);
+
+    const badResult = await verifyProviderConnection({
+      provider: 'gemini',
+      apiKey: 'AIzaInvalidKey',
+      model: 'gemini-2.5-flash-lite',
+    });
+    expect(badResult.ok).toBe(false);
+    expect(badResult.message).toMatch(/Connection failed/i);
+
+    const all402Fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ models: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ error: { code: 402, message: 'Your prepayment credits are depleted.' } }),
+          { status: 402, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', all402Fetch);
+
+    const depletedResult = await verifyProviderConnection({
+      provider: 'gemini',
+      apiKey: 'AIzaDepletedKey',
+      model: 'gemini-2.5-flash',
+    });
+    expect(depletedResult.ok).toBe(false);
+    expect(depletedResult.message).toMatch(/Connection failed/i);
+    expect(depletedResult.message).toMatch(/OpenRouter/i);
+  });
+
+  it('verifies OpenRouter connection on 200 and reports Connection failed on 401', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ data: { label: 'test-key' } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: { message: 'Invalid key' } }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+    );
+
+    const ok = await verifyProviderConnection({
+      provider: 'openrouter',
+      apiKey: 'sk-or-valid',
+      model: 'openrouter/free',
+    });
+    expect(ok.ok).toBe(true);
+    expect(ok.message).toMatch(/Connection successful/i);
+
+    const fail = await verifyProviderConnection({
+      provider: 'openrouter',
+      apiKey: 'sk-or-bad',
+      model: 'openrouter/free',
+    });
+    expect(fail.ok).toBe(false);
+    expect(fail.message).toMatch(/Connection failed/i);
+  });
+
+  it('surfaces a clean 402 error without recommending gemini-2.5-flash when all Gemini models return 402, and avoids "signal is aborted without reason" on aborts', async () => {
+    saveSessionByokConfig({
+      provider: 'gemini',
+      apiKey: 'AIzaDepletedKey',
+      model: 'gemini-2.5-flash',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: RequestInfo | URL) => {
+        const target = String(url);
+        if (target.startsWith('/api/')) {
+          return Promise.resolve(new Response('Not found', { status: 405 }));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ error: { code: 402, message: 'Your prepayment credits are depleted.' } }),
+            { status: 402, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    await expect(
+      generateRunbookApi({
+        product: 'Tableau',
+        topic: 'Permissions',
+        environmentScope: 'linux',
+        provider: 'gemini',
+        model: 'gemini-2.5-flash',
+      })
+    ).rejects.toThrow(/OpenRouter \(Free Models Only\)/i);
+
+    const abortErr = new DOMException('signal is aborted without reason', 'AbortError');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: RequestInfo | URL) => {
+        const target = String(url);
+        if (target.startsWith('/api/')) {
+          return Promise.resolve(new Response('Not found', { status: 405 }));
+        }
+        return Promise.reject(abortErr);
+      })
+    );
+
+    await expect(
+      sendAssistantApi({
+        endpoint: 'chat',
+        message: 'Check logs',
+        provider: 'openrouter',
+        model: 'openrouter/free',
+        runbookContext: {
+          product: 'Linux',
+          topic: 'systemd',
+          environmentScope: 'linux',
+          summary: 'Summary',
+          logDirectories: [],
+        },
+        history: [],
+      })
+    ).rejects.toThrow(/timed out/i);
   });
 });

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Key, RefreshCw, Shield, Trash2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Key, RefreshCw, Shield, Trash2, X } from 'lucide-react';
 import type { ProviderId } from '../types';
 import {
   clearSessionByokConfig,
@@ -8,6 +8,7 @@ import {
   loadSelectedModelPref,
   loadSessionByokConfig,
   PROVIDER_MODEL_PRESETS,
+  verifyProviderConnection,
   type ModelOption,
 } from '../services/apiClient';
 
@@ -38,7 +39,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     PROVIDER_MODEL_PRESETS[selectedProvider] || []
   );
   const [isRefreshingModels, setIsRefreshingModels] = useState(false);
-  const [savedSuccess, setSavedSuccess] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const loadModelsForProvider = useCallback(
     async (targetProvider: ProviderId, keyHint?: string, forceRefresh = false) => {
@@ -70,6 +75,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setApiKey(initKey);
     setBaseUrl(existing?.baseUrl || '');
     setModel(existing?.model || selectedModel || loadSelectedModelPref(initProvider));
+    setIsVerifying(false);
+    setConnectionStatus(null);
     void loadModelsForProvider(initProvider, initKey, true);
   }, [isOpen, selectedProvider, selectedModel, loadModelsForProvider]);
 
@@ -77,13 +84,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleProviderChange = (nextProvider: ProviderId) => {
     setProvider(nextProvider);
+    setConnectionStatus(null);
     const savedModel = loadSelectedModelPref(nextProvider) || getDefaultModelForProvider(nextProvider);
     setModel(savedModel);
     void loadModelsForProvider(nextProvider, apiKey, false);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedKey = apiKey.trim();
+    const trimmedBaseUrl = baseUrl.trim();
     const resolvedModel =
       provider === 'custom'
         ? model.trim()
@@ -91,20 +101,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ? model
         : liveModels[0]?.id || getDefaultModelForProvider(provider);
 
-    onSelectProvider(provider);
-    onSelectModel(resolvedModel);
-    onSaveCustomKey(provider, apiKey.trim(), baseUrl.trim(), resolvedModel);
-    setSavedSuccess(true);
-    setTimeout(() => {
-      setSavedSuccess(false);
-      onClose();
-    }, 900);
+    if (!trimmedKey) {
+      onSelectProvider(provider);
+      onSelectModel(resolvedModel);
+      onSaveCustomKey(provider, '', trimmedBaseUrl, resolvedModel);
+      setConnectionStatus({
+        type: 'success',
+        text: 'Preferences saved (no client key set; server Secrets will be used if configured).',
+      });
+      setTimeout(() => {
+        setConnectionStatus(null);
+        onClose();
+      }, 900);
+      return;
+    }
+
+    setIsVerifying(true);
+    setConnectionStatus(null);
+    try {
+      const check = await verifyProviderConnection({
+        provider,
+        apiKey: trimmedKey,
+        baseUrl: trimmedBaseUrl,
+        model: resolvedModel,
+      });
+
+      if (!check.ok) {
+        setConnectionStatus({
+          type: 'error',
+          text: check.message,
+        });
+        return;
+      }
+
+      const finalModel = check.resolvedModel || resolvedModel;
+      if (finalModel !== model) {
+        setModel(finalModel);
+      }
+
+      onSelectProvider(provider);
+      onSelectModel(finalModel);
+      onSaveCustomKey(provider, trimmedKey, trimmedBaseUrl, finalModel);
+      setConnectionStatus({
+        type: 'success',
+        text: check.message,
+      });
+      setTimeout(() => {
+        setConnectionStatus(null);
+        onClose();
+      }, 900);
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const handleClear = () => {
     clearSessionByokConfig();
     setApiKey('');
     setBaseUrl('');
+    setConnectionStatus(null);
   };
 
   return (
@@ -223,7 +278,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <input
               type="password"
               value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
+              onChange={(e) => {
+                setApiKey(e.target.value);
+                setConnectionStatus(null);
+              }}
               placeholder="Enter your API key..."
               className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
             />
@@ -232,27 +290,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
           </div>
 
+          {connectionStatus && (
+            <div
+              role="status"
+              className={`flex items-start gap-2 p-3 rounded border text-xs ${
+                connectionStatus.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+              }`}
+            >
+              {connectionStatus.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <span>{connectionStatus.text}</span>
+            </div>
+          )}
+
           <div className="flex items-center gap-2 p-3 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
             <Shield className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>Knowledge Base matches always resolve locally first before invoking any AI model.</span>
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-            {savedSuccess && (
-              <span className="text-xs font-medium text-emerald-600">Saved!</span>
-            )}
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              disabled={isVerifying}
+              className="px-4 py-2 text-sm font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-sm font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white"
+              disabled={isVerifying}
+              className="px-4 py-2 text-sm font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-60"
             >
-              Save AI Settings
+              {isVerifying ? 'Testing connection...' : 'Save AI Settings'}
             </button>
           </div>
         </form>
