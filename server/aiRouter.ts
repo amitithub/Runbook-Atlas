@@ -17,7 +17,7 @@ import {
 export const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
 export const GEMINI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
-const DEFAULT_OPENROUTER_FALLBACK = 'meta-llama/llama-3.3-70b-instruct:free';
+const DEFAULT_OPENROUTER_FALLBACK = 'openrouter/free';
 
 export interface ProviderExecutionMeta {
   providerUsed: ProviderId;

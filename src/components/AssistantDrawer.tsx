@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, BookOpen, FileTerminal, MessageSquare, Send, Trash2, X } from 'lucide-react';
 import type { ChatMessage, KnowledgeEntry, ProviderId, ProviderStatus, Runbook } from '../types';
 import {
-  PROVIDER_MODEL_PRESETS,
   sendAssistantApi,
   StaticBackendUnavailableError,
 } from '../services/apiClient';
@@ -36,7 +35,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
   selectedProvider,
   selectedModel,
   onSelectProvider: _onSelectProvider,
-  onSelectModel,
+  onSelectModel: _onSelectModel,
   knowledgeEntries,
   prefilledPrompt,
   onConsumePrefilledPrompt,
@@ -292,23 +291,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
               Diagnose Error Log
             </button>
           </div>
-
-          {(PROVIDER_MODEL_PRESETS[selectedProvider] || []).length > 0 && (
-            <select
-              value={selectedModel}
-              onChange={(e) => onSelectModel(e.target.value)}
-              aria-label="Select assistant AI model"
-              className="px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 max-w-[200px]"
-            >
-              {(PROVIDER_MODEL_PRESETS[selectedProvider] || []).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.id}
-                </option>
-              ))}
-              {!(PROVIDER_MODEL_PRESETS[selectedProvider] || []).some((m) => m.id === selectedModel) &&
-                selectedModel && <option value={selectedModel}>{selectedModel}</option>}
-            </select>
-          )}
         </div>
 
         {/* Messages Feed */}

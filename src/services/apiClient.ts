@@ -11,24 +11,172 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const BYOK_STORAGE_KEY = 'runbook_atlas_byok_v1';
 const BYOK_SESSION_KEY = 'runbook_atlas_byok_session_v1';
 const MODEL_PREF_STORAGE_KEY = 'runbook_atlas_selected_model_v1';
+const FREE_MODELS_CACHE_KEY = 'runbook_atlas_free_models_cache_v1';
+const FREE_MODELS_CACHE_TTL_MS = 10 * 60 * 1000;
 
-export const PROVIDER_MODEL_PRESETS: Record<ProviderId, Array<{ id: string; label: string }>> = {
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export const PROVIDER_MODEL_PRESETS: Record<ProviderId, ModelOption[]> = {
   gemini: [
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recommended)' },
-    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
-    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
-    { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite' },
-    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Free Tier · Fast)' },
+    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Free Tier · Ultra-Fast)' },
+    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Free Tier)' },
   ],
   openrouter: [
-    { id: 'openrouter/free', label: 'OpenRouter Free Auto-Router' },
-    { id: 'google/gemma-3-27b-it', label: 'Google Gemma 3 27B IT' },
-    { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B Instruct (Free)' },
-    { id: 'deepseek/deepseek-chat-v3-0324:free', label: 'DeepSeek V3 (Free)' },
-    { id: 'openai/gpt-4o-mini', label: 'OpenAI GPT-4o Mini' },
+    { id: 'openrouter/free', label: 'OpenRouter Free Auto-Router (Fastest Free)' },
   ],
   custom: [],
 };
+
+export function filterFreeOpenRouterModels(
+  rawModels: Array<{
+    id?: string;
+    name?: string;
+    pricing?: { prompt?: string | number; completion?: string | number; request?: string | number };
+    architecture?: { output_modalities?: string[]; modality?: string };
+  }>
+): ModelOption[] {
+  const freeTextModels = rawModels
+    .filter((m) => {
+      const id = (m.id || '').trim();
+      if (!id || id.startsWith('~') || id.includes('lyria')) return false;
+      const promptCost = Number(m.pricing?.prompt);
+      const completionCost = Number(m.pricing?.completion);
+      const reqCost = m.pricing?.request !== undefined ? Number(m.pricing.request) : 0;
+      if (
+        !Number.isFinite(promptCost) ||
+        !Number.isFinite(completionCost) ||
+        promptCost !== 0 ||
+        completionCost !== 0 ||
+        (Number.isFinite(reqCost) && reqCost !== 0)
+      ) {
+        return false;
+      }
+      const outMods = m.architecture?.output_modalities;
+      if (Array.isArray(outMods) && outMods.length > 0 && !outMods.includes('text')) {
+        return false;
+      }
+      return true;
+    })
+    .map((m) => ({
+      id: m.id!.trim(),
+      label: m.id === 'openrouter/free'
+        ? 'OpenRouter Free Auto-Router (Fastest Free)'
+        : (m.name || m.id!).trim(),
+    }));
+
+  // Put openrouter/free first, then fast lightweight/flash/gemma models
+  freeTextModels.sort((a, b) => {
+    if (a.id === 'openrouter/free') return -1;
+    if (b.id === 'openrouter/free') return 1;
+    const scoreFast = (id: string) =>
+      /flash|lightning|nano|1\.7b|4b|gemma/i.test(id) ? 0 : /550b|ultra/i.test(id) ? 2 : 1;
+    const diff = scoreFast(a.id) - scoreFast(b.id);
+    return diff !== 0 ? diff : a.label.localeCompare(b.label);
+  });
+
+  if (!freeTextModels.some((m) => m.id === 'openrouter/free')) {
+    freeTextModels.unshift(PROVIDER_MODEL_PRESETS.openrouter[0]);
+  }
+  return freeTextModels;
+}
+
+export async function fetchLiveFreeModels(
+  provider: ProviderId,
+  apiKey?: string,
+  forceRefresh = false
+): Promise<ModelOption[]> {
+  if (provider === 'custom') return [];
+
+  if (!forceRefresh && typeof localStorage !== 'undefined') {
+    try {
+      const cachedRaw = localStorage.getItem(`${FREE_MODELS_CACHE_KEY}_${provider}`);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as { fetchedAt: number; models: ModelOption[] };
+        if (
+          Array.isArray(cached.models) &&
+          cached.models.length > 0 &&
+          Date.now() - cached.fetchedAt < FREE_MODELS_CACHE_TTL_MS
+        ) {
+          return cached.models;
+        }
+      }
+    } catch {
+      // Ignore corrupt cache
+    }
+  }
+
+  try {
+    if (provider === 'openrouter') {
+      const res = await fetch('https://openrouter.ai/api/v1/models');
+      if (!res.ok) return PROVIDER_MODEL_PRESETS.openrouter;
+      const json = (await res.json()) as {
+        data?: Array<{
+          id?: string;
+          name?: string;
+          pricing?: { prompt?: string; completion?: string; request?: string };
+          architecture?: { output_modalities?: string[]; modality?: string };
+        }>;
+      };
+      const filtered = filterFreeOpenRouterModels(json.data || []);
+      if (typeof localStorage !== 'undefined' && filtered.length > 0) {
+        localStorage.setItem(
+          `${FREE_MODELS_CACHE_KEY}_openrouter`,
+          JSON.stringify({ fetchedAt: Date.now(), models: filtered })
+        );
+      }
+      return filtered.length > 0 ? filtered : PROVIDER_MODEL_PRESETS.openrouter;
+    }
+
+    if (provider === 'gemini') {
+      const key = apiKey?.trim() || loadSessionByokConfig()?.apiKey?.trim();
+      if (!key) return PROVIDER_MODEL_PRESETS.gemini;
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`
+      );
+      if (!res.ok) return PROVIDER_MODEL_PRESETS.gemini;
+      const json = (await res.json()) as {
+        models?: Array<{
+          name?: string;
+          displayName?: string;
+          supportedGenerationMethods?: string[];
+        }>;
+      };
+      const freeGemini = (json.models || [])
+        .filter((m) => {
+          const id = (m.name || '').replace(/^models\//, '');
+          const methods = m.supportedGenerationMethods || [];
+          if (!id || !methods.includes('generateContent')) return false;
+          // Keep free-tier Flash / Flash-Lite text models only; exclude paid Pro/Ultra/Hydrogen/media models
+          const isFlash = /gemini-.*flash/i.test(id);
+          const isExcluded = /pro|ultra|hydrogen|image|imagen|veo|tts|audio|embedding|robotics|computer-use|exp/i.test(
+            id
+          );
+          return isFlash && !isExcluded;
+        })
+        .map((m) => {
+          const id = (m.name || '').replace(/^models\//, '');
+          return { id, label: `${m.displayName || id} (Free Tier)` };
+        });
+
+      const result = freeGemini.length > 0 ? freeGemini : PROVIDER_MODEL_PRESETS.gemini;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          `${FREE_MODELS_CACHE_KEY}_gemini`,
+          JSON.stringify({ fetchedAt: Date.now(), models: result })
+        );
+      }
+      return result;
+    }
+  } catch {
+    // Fall back to verified free defaults on offline/network errors
+  }
+
+  return PROVIDER_MODEL_PRESETS[provider];
+}
 
 export function getDefaultModelForProvider(provider: ProviderId): string {
   return PROVIDER_MODEL_PRESETS[provider][0]?.id || '';
@@ -251,37 +399,64 @@ async function callDirectByok(params: {
   }
 
   const endpoint = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${byok.apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: systemInstruction },
-        { role: 'user', content: prompt },
-      ],
-    }),
-  });
+  const invokeOpenAiCompatible = async (targetModel: string): Promise<string> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45_000);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${byok.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: targetModel,
+          temperature: 0.2,
+          max_tokens: 2200,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: prompt },
+          ],
+        }),
+      });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    const hint =
-      res.status === 404 || res.status === 402
-        ? ' — select another model slug in the Model selector (e.g., openrouter/free or google/gemma-3-27b-it).'
-        : '';
-    throw new Error(`Provider API error (${res.status}) on "${model}": ${errText.slice(0, 180)}${hint}`);
-  }
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const err = new Error(
+          `Provider API error (${res.status}) on "${targetModel}": ${errText.slice(0, 180)}`
+        ) as Error & { status?: number };
+        err.status = res.status;
+        throw err;
+      }
 
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (!text) throw new Error('Provider returned an empty response.');
+      return text;
+    } finally {
+      clearTimeout(timer);
+    }
   };
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error('Provider returned an empty response.');
-  return { text, modelUsed: model, usedFallback: false };
+
+  try {
+    const text = await invokeOpenAiCompatible(model);
+    return { text, modelUsed: model, usedFallback: false };
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    if (
+      byok.provider === 'openrouter' &&
+      model !== 'openrouter/free' &&
+      (status === 404 || status === 429 || status === 503)
+    ) {
+      const text = await invokeOpenAiCompatible('openrouter/free');
+      return { text, modelUsed: 'openrouter/free', usedFallback: true };
+    }
+    throw err;
+  }
 }
 
 function buildDirectRunbookFromJson(
@@ -498,7 +673,7 @@ export async function generateRunbookApi(params: {
       );
     }
 
-    const systemInstruction = `You are a Principal Enterprise Support & SRE Technical Writer. Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}, dependencies [{name, role, required}], features [{name, description}], keyTakeaways [string], limitations [{title, detail, severity}], expectedBehavior {status, summary}, commands [{title, syntax, example, explanation, os}], troubleshooting [{symptom, probableCause, steps, verificationCommand}], logDirectories [{path, os, purpose, keyFiles}], helpLinks [{title, url, sourceType}], mermaidDiagram (compact flowchart LR representing either the system architecture or troubleshooting flow, whichever fits the topic best, with short quoted node labels).`;
+    const systemInstruction = `You are an Enterprise Support & SRE Technical Writer. Return concise, high-signal JSON only with keys: summary (2-3 sentences), needsMoreDetails (boolean), clarifyingQuestions (up to 3 strings), confidenceScore {overall, clarity, grounding, completeness, rationale}, dependencies (3-5 items: [{name, role, required}]), features (3-5 items: [{name, description}]), keyTakeaways (4-6 concise strings), limitations (2-3 items: [{title, detail, severity}]), expectedBehavior {status, summary}, commands (3-6 practical items: [{title, syntax, example, explanation, os}]), troubleshooting (2-3 items: [{symptom, probableCause, steps, verificationCommand}]), logDirectories (1-3 items: [{path, os, purpose, keyFiles}]), helpLinks (official https:// links only: [{title, url, sourceType}]), mermaidDiagram (compact flowchart LR representing either architecture or flow with short quoted node labels).`;
     const prompt = `Create an operational runbook for Product: ${params.product}, Topic: ${params.topic}, Environment: ${params.environmentScope}${params.extraContext ? `, Extra context: ${params.extraContext}` : ''}. Include only official vendor https:// documentation links.`;
 
     const direct = await callDirectByok({

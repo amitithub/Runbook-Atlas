@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearSessionByokConfig,
+  filterFreeOpenRouterModels,
   generateRunbookApi,
   saveSessionByokConfig,
   sendAssistantApi,
@@ -215,5 +216,64 @@ describe('apiClient 405 static-host handling & BYOK fallback', () => {
     expect(reply.modelUsed).toBe('google/gemma-3-27b-it');
     const bodySent = JSON.parse(String(fetchMock.mock.calls[1][1]?.body || '{}'));
     expect(bodySent.model).toBe('google/gemma-3-27b-it');
+  });
+
+  it('filters OpenRouter catalog strictly to $0 free text models and auto-falls back to openrouter/free on 404', async () => {
+    const filtered = filterFreeOpenRouterModels([
+      { id: 'paid/gpt-4o', name: 'GPT-4o', pricing: { prompt: '0.000005', completion: '0.000015' } },
+      { id: 'google/lyria-3-pro-preview', name: 'Lyria', pricing: { prompt: '0', completion: '0' } },
+      { id: 'google/gemma-4-26b-a4b-it:free', name: 'Gemma 4 Free', pricing: { prompt: '0', completion: '0' }, architecture: { output_modalities: ['text'] } },
+      { id: 'openrouter/free', name: 'Free Router', pricing: { prompt: '0', completion: '0' } },
+    ]);
+    expect(filtered.map((m) => m.id)).toEqual(['openrouter/free', 'google/gemma-4-26b-a4b-it:free']);
+
+    saveSessionByokConfig({
+      provider: 'openrouter',
+      apiKey: 'test-or-key',
+      model: 'stale/model:free',
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('Method Not Allowed', { status: 405 }))
+      .mockResolvedValueOnce(new Response('Unavailable for free', { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    answer: 'Recovered via openrouter/free',
+                    needsMoreDetails: false,
+                    clarifyingQuestions: [],
+                    confidenceScore: { overall: 9, clarity: 9, grounding: 9, completeness: 9, rationale: 'OK' },
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const reply = await sendAssistantApi({
+      endpoint: 'chat',
+      message: 'Check status',
+      provider: 'openrouter',
+      model: 'stale/model:free',
+      runbookContext: {
+        product: 'Linux',
+        topic: 'systemd',
+        environmentScope: 'linux',
+        summary: 'Summary',
+        logDirectories: [],
+      },
+      history: [],
+    });
+
+    expect(reply.modelUsed).toBe('openrouter/free');
+    expect(reply.usedFallback).toBe(true);
   });
 });
