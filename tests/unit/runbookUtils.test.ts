@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildMindMapFromRunbook,
+  buildOfflineFallbackRunbook,
+  buildRunbookFromKnowledgeEntry,
+  convertFlowchartDirection,
   createBlankRunbook,
+  findBestKnowledgeMatch,
+  findBestRunbookMatch,
+  formatKnowledgeAssistantAnswer,
   interpolateTemplate,
   isPublicSafeHttpsUrl,
   isTrustedUrl,
@@ -11,6 +17,7 @@ import {
   serializeRunbookToMarkdown,
 } from '../../src/utils/runbookUtils';
 import { SEED_RUNBOOKS } from '../../src/data/seedData';
+import type { KnowledgeEntry } from '../../src/types';
 
 describe('F-03 Trusted Official URL Guard', () => {
   it('accepts official HTTPS Tableau, Salesforce, Linux, and YouTube links', () => {
@@ -114,5 +121,90 @@ describe('F-07 Customer Template Interpolation & F-12 Markdown Export', () => {
     expect(md).toContain('- [x] ');
     expect(md).toContain('- [ ] ');
     expect(md).toContain('```mermaid');
+  });
+});
+
+describe('Knowledge Base Retrieval, Offline Fallback & Diagram Direction', () => {
+  const sampleKb: KnowledgeEntry[] = [
+    {
+      id: 'kn_1',
+      ownerId: 'guest',
+      topicName: 'Tableau Next Workspace Permissions',
+      helpArticleUrl: 'https://help.tableau.com/',
+      commandsText: '# Auth Check\nsf org login web --alias prod\nsf data query --query "SELECT Id FROM PermissionSetAssignment"',
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    },
+    {
+      id: 'kn_2',
+      ownerId: 'guest',
+      topicName: 'Salesforce Flow Governor Limits Triage',
+      helpArticleUrl: 'https://help.salesforce.com/s/',
+      commandsText: 'sf apex run --file checkLimits.apex',
+      createdAt: '2026-12-01T10:30:00.000Z',
+      updatedAt: '2026-12-01T10:30:00.000Z',
+    },
+  ];
+
+  it('matches relevant KB entry by topic or query without false product-only collisions', () => {
+    const match = findBestKnowledgeMatch(sampleKb, {
+      product: 'Tableau Next',
+      topic: 'Workspace Permissions',
+    });
+    expect(match?.id).toBe('kn_1');
+
+    const queryMatch = findBestKnowledgeMatch(sampleKb, {
+      product: 'Salesforce CRM',
+      topic: 'Flow',
+      queryText: 'Help troubleshoot Flow Governor Limits',
+    });
+    expect(queryMatch?.id).toBe('kn_2');
+
+    // Unrelated topic on the same product must NOT falsely match kn_1
+    const unrelated = findBestKnowledgeMatch(sampleKb, {
+      product: 'Tableau Next',
+      topic: 'SSL Certificate Rotation',
+    });
+    expect(unrelated).toBeNull();
+  });
+
+  it('builds a complete runbook and assistant answer directly from KB', () => {
+    const rb = buildRunbookFromKnowledgeEntry(sampleKb[0], {
+      product: 'Tableau Next',
+      topic: 'Workspace Permissions',
+      environmentScope: 'mac',
+      ownerId: 'guest',
+    });
+    expect(rb.providerUsed).toBe('knowledge-base');
+    expect(rb.modelUsed).toBe('local-kb-retrieval');
+    expect(rb.commands[0]?.title).toBe('Auth Check');
+    expect(rb.mermaidDiagram).toContain('flowchart LR');
+
+    const reply = formatKnowledgeAssistantAnswer(sampleKb[0], 'How to check permissions?');
+    expect(reply).toContain('Tableau Next Workspace Permissions');
+    expect(reply).toContain('https://help.tableau.com/');
+  });
+
+  it('matches saved/seed runbooks and builds offline fallback blueprints cleanly', () => {
+    const seedMatch = findBestRunbookMatch(SEED_RUNBOOKS, {
+      product: 'Linux',
+      topic: 'systemd Service Crashes & Journalctl Root-Cause Triage',
+    });
+    expect(seedMatch?.id).toBe('seed_linux_systemd');
+
+    const offline = buildOfflineFallbackRunbook({
+      product: 'Kubernetes',
+      topic: 'CrashLoopBackOff',
+      environmentScope: 'linux',
+      ownerId: 'guest',
+    });
+    expect(offline.providerUsed).toBe('local-catalog');
+    expect(offline.mermaidDiagram).toContain('flowchart LR');
+  });
+
+  it('converts flowchart direction between TD and LR cleanly', () => {
+    expect(convertFlowchartDirection('flowchart TD\nA --> B', 'LR')).toBe('flowchart LR\nA --> B');
+    expect(convertFlowchartDirection('graph TD\nA --> B', 'LR')).toBe('flowchart LR\nA --> B');
+    expect(convertFlowchartDirection('sequenceDiagram\nA->>B: Hi', 'LR')).toBe('sequenceDiagram\nA->>B: Hi');
   });
 });

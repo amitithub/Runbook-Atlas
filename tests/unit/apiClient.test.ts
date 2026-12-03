@@ -1,0 +1,117 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearSessionByokConfig,
+  generateRunbookApi,
+  saveSessionByokConfig,
+  sendAssistantApi,
+  StaticBackendUnavailableError,
+} from '../../src/services/apiClient';
+
+const storageMap = new Map<string, string>();
+const mockSessionStorage = {
+  getItem: (key: string) => storageMap.get(key) ?? null,
+  setItem: (key: string, val: string) => {
+    storageMap.set(key, val);
+  },
+  removeItem: (key: string) => {
+    storageMap.delete(key);
+  },
+  clear: () => storageMap.clear(),
+  key: (idx: number) => Array.from(storageMap.keys())[idx] ?? null,
+  get length() {
+    return storageMap.size;
+  },
+};
+
+describe('apiClient 405 static-host handling & BYOK fallback', () => {
+  beforeEach(() => {
+    storageMap.clear();
+    vi.stubGlobal('sessionStorage', mockSessionStorage);
+  });
+
+  afterEach(() => {
+    clearSessionByokConfig();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('throws StaticBackendUnavailableError on HTTP 405 when no BYOK key is configured', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('Method Not Allowed', { status: 405 })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      generateRunbookApi({
+        product: 'Tableau Next',
+        topic: 'Permissions',
+        environmentScope: 'mac',
+        provider: 'gemini',
+      })
+    ).rejects.toBeInstanceOf(StaticBackendUnavailableError);
+
+    await expect(
+      sendAssistantApi({
+        endpoint: 'chat',
+        message: 'Check logs',
+        provider: 'gemini',
+        runbookContext: {
+          product: 'Tableau Next',
+          topic: 'Permissions',
+          environmentScope: 'mac',
+          summary: 'Summary',
+          logDirectories: [],
+        },
+        history: [],
+      })
+    ).rejects.toBeInstanceOf(StaticBackendUnavailableError);
+  });
+
+  it('falls back to direct BYOK call when /api/runbook returns HTTP 405', async () => {
+    saveSessionByokConfig({
+      provider: 'gemini',
+      apiKey: 'test-gemini-byok-key',
+    });
+
+    const runbookPayload = {
+      summary: 'Direct BYOK runbook',
+      needsMoreDetails: false,
+      clarifyingQuestions: [],
+      confidenceScore: { overall: 9, clarity: 9, grounding: 9, completeness: 9, rationale: 'OK' },
+      dependencies: [],
+      features: [],
+      keyTakeaways: ['Verify permissions'],
+      limitations: [],
+      commands: [],
+      troubleshooting: [],
+      logDirectories: [],
+      helpLinks: [],
+      mermaidDiagram: 'flowchart LR\nA["Start"] --> B["End"]',
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('Method Not Allowed', { status: 405 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify(runbookPayload) }] } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const rb = await generateRunbookApi({
+      product: 'Data 360',
+      topic: 'Zero-Copy',
+      environmentScope: 'mac',
+      provider: 'gemini',
+    });
+
+    expect(rb.summary).toBe('Direct BYOK runbook');
+    expect(rb.providerUsed).toBe('gemini');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toContain('generativelanguage.googleapis.com');
+  });
+});

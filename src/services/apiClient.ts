@@ -1,10 +1,93 @@
 import type { ConfidenceScore, EnvironmentScope, ProviderId, ProviderStatus, Runbook } from '../types';
+import {
+  buildMindMapFromRunbook,
+  isPublicSafeHttpsUrl,
+  normalizeConfidenceScore,
+  sanitizeHelpLinks,
+  sanitizeMermaidCode,
+} from '../utils/runbookUtils';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const BYOK_SESSION_KEY = 'runbook_atlas_byok_session_v1';
+
+export interface SessionByokConfig {
+  provider: ProviderId;
+  apiKey: string;
+  baseUrl?: string;
+  model?: string;
+}
+
+export class StaticBackendUnavailableError extends Error {
+  readonly statusCode?: number;
+  constructor(message: string, statusCode?: number) {
+    super(message);
+    this.name = 'StaticBackendUnavailableError';
+    this.statusCode = statusCode;
+  }
+}
+
+export function loadSessionByokConfig(): SessionByokConfig | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(BYOK_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SessionByokConfig>;
+    if (!parsed.apiKey?.trim() || !parsed.provider) return null;
+    return {
+      provider: parsed.provider,
+      apiKey: parsed.apiKey.trim(),
+      baseUrl: parsed.baseUrl?.trim(),
+      model: parsed.model?.trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveSessionByokConfig(config: SessionByokConfig): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (!config.apiKey.trim()) {
+      sessionStorage.removeItem(BYOK_SESSION_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      BYOK_SESSION_KEY,
+      JSON.stringify({
+        provider: config.provider,
+        apiKey: config.apiKey.trim(),
+        baseUrl: config.baseUrl?.trim() || undefined,
+        model: config.model?.trim() || undefined,
+      })
+    );
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function clearSessionByokConfig(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(BYOK_SESSION_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function isStaticHostOrMissingEndpoint(status: number): boolean {
+  return status === 404 || status === 405 || status === 501;
+}
 
 async function parseApiResponse<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (isStaticHostOrMissingEndpoint(res.status)) {
+      throw new StaticBackendUnavailableError(
+        `Backend API endpoint unavailable on this host (HTTP ${res.status}).`,
+        res.status
+      );
+    }
     const message =
       (data as { error?: string; details?: string[] })?.error ||
       `Request failed with HTTP ${res.status}`;
@@ -14,20 +97,288 @@ async function parseApiResponse<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+function safeParseJson<T>(raw: string): T {
+  const cleaned = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  return JSON.parse(cleaned) as T;
+}
+
+async function callDirectByok(params: {
+  byok: SessionByokConfig;
+  systemInstruction: string;
+  prompt: string;
+}): Promise<{ text: string; modelUsed: string; usedFallback: boolean }> {
+  const { byok, systemInstruction, prompt } = params;
+
+  if (byok.provider === 'gemini') {
+    const primary = byok.model || 'gemini-4-hydrogen';
+    const fallback = 'gemini-3.1-flash-lite';
+
+    const invokeGeminiRest = async (model: string): Promise<string> => {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(byok.apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const err = new Error(`Gemini API error (${res.status}): ${errText.slice(0, 180)}`) as Error & { status?: number };
+        err.status = res.status;
+        throw err;
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (!text) throw new Error('Gemini returned an empty response.');
+      return text;
+    };
+
+    try {
+      const text = await invokeGeminiRest(primary);
+      return { text, modelUsed: primary, usedFallback: false };
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 429 || status === 503 || status === 404) {
+        const text = await invokeGeminiRest(fallback);
+        return { text, modelUsed: fallback, usedFallback: true };
+      }
+      throw err;
+    }
+  }
+
+  const baseUrl =
+    byok.provider === 'openrouter'
+      ? 'https://openrouter.ai/api/v1'
+      : byok.baseUrl || '';
+
+  if (!isPublicSafeHttpsUrl(baseUrl)) {
+    throw new Error('Custom provider Base URL must be a valid public HTTPS endpoint.');
+  }
+
+  const model =
+    byok.model ||
+    (byok.provider === 'openrouter' ? 'google/gemma-3-27b-it:free' : '');
+  if (!model) {
+    throw new Error('Model name is required for the selected BYOK provider.');
+  }
+
+  const endpoint = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${byok.apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: prompt },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Provider API error (${res.status}): ${errText.slice(0, 180)}`);
+  }
+
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = data.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error('Provider returned an empty response.');
+  return { text, modelUsed: model, usedFallback: false };
+}
+
+function buildDirectRunbookFromJson(
+  parsed: Record<string, unknown>,
+  params: {
+    product: string;
+    topic: string;
+    environmentScope: EnvironmentScope;
+    providerUsed: ProviderId;
+    modelUsed: string;
+    usedFallback: boolean;
+  }
+): Runbook {
+  const now = new Date().toISOString();
+  const id = `rb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const needsMoreDetails = Boolean(parsed.needsMoreDetails);
+  const clarifyingQuestions = Array.isArray(parsed.clarifyingQuestions)
+    ? parsed.clarifyingQuestions.filter((q): q is string => typeof q === 'string' && q.trim().length > 0).slice(0, 5)
+    : [];
+
+  const commands = (Array.isArray(parsed.commands) ? parsed.commands : []).slice(0, 12).map((c, idx) => {
+    const item = c as Record<string, unknown>;
+    const osVal = String(item.os || params.environmentScope).toLowerCase();
+    const os: EnvironmentScope =
+      osVal === 'linux' || osVal === 'windows' || osVal === 'mac' ? osVal : 'all';
+    return {
+      id: `${id}_cmd_${idx + 1}`,
+      title: String(item.title || `Command ${idx + 1}`).slice(0, 120),
+      syntax: String(item.syntax || '').slice(0, 400),
+      example: String(item.example || '').slice(0, 600),
+      explanation: String(item.explanation || '').slice(0, 400),
+      os,
+    };
+  });
+
+  const troubleshooting = (Array.isArray(parsed.troubleshooting) ? parsed.troubleshooting : [])
+    .slice(0, 8)
+    .map((t, idx) => {
+      const item = t as Record<string, unknown>;
+      return {
+        id: `${id}_ts_${idx + 1}`,
+        symptom: String(item.symptom || `Issue ${idx + 1}`).slice(0, 200),
+        probableCause: String(item.probableCause || '').slice(0, 300),
+        steps: Array.isArray(item.steps)
+          ? item.steps.filter((s): s is string => typeof s === 'string').slice(0, 8)
+          : [],
+        verificationCommand: item.verificationCommand
+          ? String(item.verificationCommand).slice(0, 300)
+          : undefined,
+      };
+    });
+
+  const logDirectories = (Array.isArray(parsed.logDirectories) ? parsed.logDirectories : [])
+    .slice(0, 10)
+    .map((l, idx) => {
+      const item = l as Record<string, unknown>;
+      const osVal = String(item.os || params.environmentScope).toLowerCase();
+      const os: EnvironmentScope =
+        osVal === 'linux' || osVal === 'windows' || osVal === 'mac' ? osVal : 'all';
+      return {
+        id: `${id}_log_${idx + 1}`,
+        path: String(item.path || '').slice(0, 260),
+        os,
+        purpose: String(item.purpose || '').slice(0, 260),
+        keyFiles: Array.isArray(item.keyFiles)
+          ? item.keyFiles.filter((f): f is string => typeof f === 'string').slice(0, 8)
+          : [],
+      };
+    });
+
+  const dependencies = Array.isArray(parsed.dependencies)
+    ? parsed.dependencies.slice(0, 10).map((d) => {
+        const item = d as Record<string, unknown>;
+        return {
+          name: String(item.name || '').slice(0, 120),
+          role: String(item.role || '').slice(0, 240),
+          required: Boolean(item.required ?? true),
+        };
+      })
+    : [];
+
+  const features = Array.isArray(parsed.features)
+    ? parsed.features.slice(0, 10).map((f) => {
+        const item = f as Record<string, unknown>;
+        return {
+          name: String(item.name || '').slice(0, 120),
+          description: String(item.description || '').slice(0, 280),
+        };
+      })
+    : [];
+
+  const keyTakeaways = Array.isArray(parsed.keyTakeaways)
+    ? parsed.keyTakeaways.filter((k): k is string => typeof k === 'string').slice(0, 10)
+    : [];
+
+  const limitations = Array.isArray(parsed.limitations)
+    ? parsed.limitations.slice(0, 10).map((l) => {
+        const item = l as Record<string, unknown>;
+        const sev = String(item.severity || 'medium').toLowerCase();
+        return {
+          title: String(item.title || '').slice(0, 120),
+          detail: String(item.detail || '').slice(0, 300),
+          severity: (sev === 'high' || sev === 'low' ? sev : 'medium') as 'low' | 'medium' | 'high',
+        };
+      })
+    : [];
+
+  const rawExpected = parsed.expectedBehavior as Record<string, unknown> | undefined;
+  const rawStatus = String(rawExpected?.status || 'by-design').toLowerCase();
+  const expectedStatus = (
+    rawStatus === 'known-issue' || rawStatus === 'expected' || rawStatus === 'na' || rawStatus === 'by-design'
+      ? rawStatus
+      : 'by-design'
+  ) as 'by-design' | 'known-issue' | 'expected' | 'na';
+
+  const rb: Runbook = {
+    id,
+    ownerId: 'guest',
+    product: params.product,
+    topic: params.topic,
+    environmentScope: params.environmentScope,
+    summary: String(parsed.summary || 'Summary unavailable.').slice(0, 1200),
+    dependencies,
+    features: features.slice(0, 6),
+    keyTakeaways: keyTakeaways.slice(0, 12),
+    limitations,
+    expectedBehavior: {
+      status: expectedStatus,
+      summary: String(rawExpected?.summary || 'Standard expected platform behavior by design.').slice(0, 400),
+    },
+    commands,
+    troubleshooting,
+    logDirectories,
+    helpLinks: sanitizeHelpLinks(
+      Array.isArray(parsed.helpLinks)
+        ? (parsed.helpLinks as Array<{ title?: string; url?: string; sourceType?: 'official-doc' | 'help-article' | 'official-video' }>)
+        : []
+    ),
+    mindMapBranches: [],
+    mermaidDiagram: sanitizeMermaidCode(
+      typeof parsed.mermaidDiagram === 'string' ? parsed.mermaidDiagram : undefined,
+      params.product,
+      params.topic
+    ),
+    confidenceScore: normalizeConfidenceScore(
+      parsed.confidenceScore as Partial<ConfidenceScore> | undefined,
+      needsMoreDetails
+    ),
+    needsMoreDetails,
+    clarifyingQuestions,
+    providerUsed: params.providerUsed,
+    modelUsed: params.modelUsed,
+    usedFallback: params.usedFallback,
+    completedStepIds: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  rb.mindMapBranches = buildMindMapFromRunbook(rb);
+  return rb;
+}
+
 export async function fetchProviders(): Promise<ProviderStatus[]> {
+  const byok = loadSessionByokConfig();
   try {
     const res = await fetch(`${API_BASE}/api/providers`);
     const data = await parseApiResponse<{ providers: ProviderStatus[] }>(res);
-    return data.providers;
+    return data.providers.map((p) =>
+      byok && byok.provider === p.id ? { ...p, configured: true } : p
+    );
   } catch {
     return [
       {
         id: 'gemini',
         label: 'Gemini Free Tier (Default)',
-        configured: false,
+        configured: Boolean(byok && byok.provider === 'gemini'),
         primaryModel: 'gemini-4-hydrogen',
         fallbackModel: 'gemini-3.1-flash-lite',
-        description: 'Requires backend proxy server (configure VITE_API_BASE_URL for static GitHub Pages).',
+        description: byok
+          ? 'Using session BYOK configuration.'
+          : 'Configure a BYOK key in Settings or set VITE_API_BASE_URL for static hosting.',
       },
     ];
   }
@@ -40,13 +391,42 @@ export async function generateRunbookApi(params: {
   extraContext?: string;
   provider: ProviderId;
 }): Promise<Runbook> {
-  const res = await fetch(`${API_BASE}/api/runbook`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  const data = await parseApiResponse<{ runbook: Runbook }>(res);
-  return data.runbook;
+  try {
+    const res = await fetch(`${API_BASE}/api/runbook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await parseApiResponse<{ runbook: Runbook }>(res);
+    return data.runbook;
+  } catch (err) {
+    const byok = loadSessionByokConfig();
+    const isUnconfiguredServerKey =
+      Boolean(byok) && err instanceof Error && /not configured/i.test(err.message);
+    const isStaticOrOffline =
+      err instanceof StaticBackendUnavailableError || err instanceof TypeError;
+    if (!isStaticOrOffline && !isUnconfiguredServerKey) throw err;
+
+    if (!byok) {
+      throw new StaticBackendUnavailableError(
+        err instanceof Error ? err.message : 'Static host cannot execute /api/runbook.'
+      );
+    }
+
+    const systemInstruction = `You are a Principal Enterprise Support & SRE Technical Writer. Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}, dependencies [{name, role, required}], features [{name, description}], keyTakeaways [string], limitations [{title, detail, severity}], expectedBehavior {status, summary}, commands [{title, syntax, example, explanation, os}], troubleshooting [{symptom, probableCause, steps, verificationCommand}], logDirectories [{path, os, purpose, keyFiles}], helpLinks [{title, url, sourceType}], mermaidDiagram (compact flowchart LR with short quoted node labels).`;
+    const prompt = `Create an operational runbook for Product: ${params.product}, Topic: ${params.topic}, Environment: ${params.environmentScope}${params.extraContext ? `, Extra context: ${params.extraContext}` : ''}. Include only official vendor https:// documentation links.`;
+
+    const direct = await callDirectByok({ byok, systemInstruction, prompt });
+    const parsed = safeParseJson<Record<string, unknown>>(direct.text);
+    return buildDirectRunbookFromJson(parsed, {
+      product: params.product,
+      topic: params.topic,
+      environmentScope: params.environmentScope,
+      providerUsed: byok.provider,
+      modelUsed: direct.modelUsed,
+      usedFallback: direct.usedFallback,
+    });
+  }
 }
 
 export interface AssistantReplyPayload {
@@ -72,15 +452,52 @@ export async function sendAssistantApi(params: {
   };
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
 }): Promise<AssistantReplyPayload> {
-  const res = await fetch(`${API_BASE}/api/${params.endpoint}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message: params.message,
-      provider: params.provider,
-      runbookContext: params.runbookContext,
-      history: params.history,
-    }),
-  });
-  return parseApiResponse<AssistantReplyPayload>(res);
+  try {
+    const res = await fetch(`${API_BASE}/api/${params.endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: params.message,
+        provider: params.provider,
+        runbookContext: params.runbookContext,
+        history: params.history,
+      }),
+    });
+    return await parseApiResponse<AssistantReplyPayload>(res);
+  } catch (err) {
+    const byok = loadSessionByokConfig();
+    const isUnconfiguredServerKey =
+      Boolean(byok) && err instanceof Error && /not configured/i.test(err.message);
+    const isStaticOrOffline =
+      err instanceof StaticBackendUnavailableError || err instanceof TypeError;
+    if (!isStaticOrOffline && !isUnconfiguredServerKey) throw err;
+
+    if (!byok) {
+      throw new StaticBackendUnavailableError(
+        err instanceof Error ? err.message : 'Static host cannot execute assistant endpoint.'
+      );
+    }
+
+    const isLogMode = params.endpoint === 'diagnose';
+    const systemInstruction = `You are an Enterprise Support & Troubleshooting Assistant. Product: ${params.runbookContext.product}, Topic: ${params.runbookContext.topic}, OS: ${params.runbookContext.environmentScope}. Return strictly valid JSON with keys: answer, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}.`;
+    const prompt = `${isLogMode ? 'Diagnose this error log:\n' : 'Answer this troubleshooting question:\n'}${params.message}`;
+
+    const direct = await callDirectByok({ byok, systemInstruction, prompt });
+    const parsed = safeParseJson<Record<string, unknown>>(direct.text);
+    const needsMoreDetails = Boolean(parsed.needsMoreDetails);
+    return {
+      answer: String(parsed.answer || 'No response generated.').slice(0, 4000),
+      needsMoreDetails,
+      clarifyingQuestions: Array.isArray(parsed.clarifyingQuestions)
+        ? parsed.clarifyingQuestions.filter((q): q is string => typeof q === 'string').slice(0, 4)
+        : [],
+      confidenceScore: normalizeConfidenceScore(
+        parsed.confidenceScore as Partial<ConfidenceScore> | undefined,
+        needsMoreDetails
+      ),
+      providerUsed: byok.provider,
+      modelUsed: direct.modelUsed,
+      usedFallback: direct.usedFallback,
+    };
+  }
 }

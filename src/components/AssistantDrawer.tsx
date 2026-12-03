@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, FileTerminal, MessageSquare, Send, Trash2, X } from 'lucide-react';
-import type { ChatMessage, ProviderId, ProviderStatus, Runbook } from '../types';
-import { sendAssistantApi } from '../services/apiClient';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, BookOpen, FileTerminal, MessageSquare, Send, Trash2, X } from 'lucide-react';
+import type { ChatMessage, KnowledgeEntry, ProviderId, ProviderStatus, Runbook } from '../types';
+import { sendAssistantApi, StaticBackendUnavailableError } from '../services/apiClient';
+import { findBestKnowledgeMatch, formatKnowledgeAssistantAnswer } from '../utils/runbookUtils';
 
 interface AssistantDrawerProps {
   isOpen: boolean;
@@ -13,6 +14,7 @@ interface AssistantDrawerProps {
   providers: ProviderStatus[];
   selectedProvider: ProviderId;
   onSelectProvider: (p: ProviderId) => void;
+  knowledgeEntries: KnowledgeEntry[];
   prefilledPrompt: string;
   onConsumePrefilledPrompt: () => void;
 }
@@ -27,6 +29,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
   providers,
   selectedProvider,
   onSelectProvider,
+  knowledgeEntries,
   prefilledPrompt,
   onConsumePrefilledPrompt,
 }) => {
@@ -36,13 +39,155 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
+  const kbMatchForContext = useMemo(
+    () =>
+      findBestKnowledgeMatch(knowledgeEntries, {
+        product: runbook.product,
+        topic: runbook.topic,
+        queryText: input,
+      }),
+    [knowledgeEntries, runbook.product, runbook.topic, input]
+  );
+
+  const submitMessage = useCallback(
+    async (messageText: string, submitMode: 'chat' | 'log-diagnosis') => {
+      const trimmed = messageText.trim();
+      if (!trimmed || isSending) return;
+
+      setErrorMsg('');
+      setInput('');
+      const now = Date.now();
+      const userMsg: ChatMessage = {
+        id: `msg_${now}_u`,
+        role: 'user',
+        mode: submitMode,
+        content: trimmed,
+        timestamp: new Date().toISOString(),
+      };
+
+      // Always check Knowledge Base first before invoking any AI model
+      const matchedKb = findBestKnowledgeMatch(knowledgeEntries, {
+        product: runbook.product,
+        topic: runbook.topic,
+        queryText: trimmed,
+      });
+
+      if (matchedKb) {
+        const kbReply: ChatMessage = {
+          id: `msg_${now + 1}_kb`,
+          role: 'assistant',
+          mode: submitMode,
+          content: formatKnowledgeAssistantAnswer(matchedKb, trimmed),
+          confidenceScore: {
+            overall: 10,
+            clarity: 10,
+            grounding: 10,
+            completeness: 9,
+            rationale: 'Retrieved directly from local Knowledge Base without invoking AI.',
+          },
+          needsMoreDetails: false,
+          clarifyingQuestions: [],
+          providerUsed: 'knowledge-base',
+          modelUsed: 'local-kb-retrieval',
+          usedFallback: false,
+          timestamp: new Date().toISOString(),
+        };
+        onAppendMessages([userMsg, kbReply]);
+        return;
+      }
+
+      onAppendMessages([userMsg]);
+      setIsSending(true);
+
+      try {
+        const reply = await sendAssistantApi({
+          endpoint: submitMode === 'log-diagnosis' ? 'diagnose' : 'chat',
+          message: trimmed,
+          provider: selectedProvider,
+          runbookContext: {
+            product: runbook.product,
+            topic: runbook.topic,
+            environmentScope: runbook.environmentScope,
+            summary: runbook.summary,
+            logDirectories: runbook.logDirectories.map((l) => l.path),
+          },
+          history: [...messages, userMsg].slice(-6).map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+        });
+
+        const assistantMsg: ChatMessage = {
+          id: `msg_${Date.now()}_a`,
+          role: 'assistant',
+          mode: submitMode,
+          content: reply.answer,
+          confidenceScore: reply.confidenceScore,
+          needsMoreDetails: reply.needsMoreDetails,
+          clarifyingQuestions: reply.clarifyingQuestions,
+          providerUsed: reply.providerUsed,
+          modelUsed: reply.modelUsed,
+          usedFallback: reply.usedFallback,
+          timestamp: new Date().toISOString(),
+        };
+        onAppendMessages([assistantMsg]);
+      } catch (err) {
+        if (err instanceof StaticBackendUnavailableError) {
+          const topLogs = runbook.logDirectories.slice(0, 2).map((l) => `- ${l.path}: ${l.purpose}`).join('\n');
+          const topCommands = runbook.commands.slice(0, 2).map((c) => `- ${c.title}: ${c.example}`).join('\n');
+          const offlineReply: ChatMessage = {
+            id: `msg_${Date.now()}_local`,
+            role: 'assistant',
+            mode: submitMode,
+            content: [
+              `Live AI assistant is unavailable on static hosting (no backend proxy configured). Here are the relevant local details from "${runbook.topic}":`,
+              topCommands ? `\nVerified Commands:\n${topCommands}` : '',
+              topLogs ? `\nLog Locations:\n${topLogs}` : '',
+              '\nTip: Add a BYOK API key in Settings (gear icon) or save entries in the Knowledge Base tab for instant answers.',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            confidenceScore: {
+              overall: 6,
+              clarity: 8,
+              grounding: 7,
+              completeness: 5,
+              rationale: 'Local runbook fallback response (no AI backend connected).',
+            },
+            needsMoreDetails: false,
+            clarifyingQuestions: [],
+            providerUsed: 'local-catalog',
+            modelUsed: 'offline-runbook-context',
+            usedFallback: true,
+            timestamp: new Date().toISOString(),
+          };
+          onAppendMessages([offlineReply]);
+        } else {
+          setErrorMsg(err instanceof Error ? err.message : 'Assistant request failed.');
+        }
+      } finally {
+        setIsSending(false);
+      }
+    },
+    [isSending, knowledgeEntries, messages, onAppendMessages, runbook, selectedProvider]
+  );
+
   useEffect(() => {
     if (isOpen && prefilledPrompt) {
       setMode('chat');
-      setInput(prefilledPrompt);
+      const matched = findBestKnowledgeMatch(knowledgeEntries, {
+        product: runbook.product,
+        topic: runbook.topic,
+        queryText: prefilledPrompt,
+      });
       onConsumePrefilledPrompt();
+      if (matched) {
+        void submitMessage(prefilledPrompt, 'chat');
+      } else {
+        setInput(prefilledPrompt);
+      }
     }
-  }, [isOpen, prefilledPrompt, onConsumePrefilledPrompt]);
+  }, [isOpen, prefilledPrompt, knowledgeEntries, runbook.product, runbook.topic, onConsumePrefilledPrompt, submitMessage]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -52,58 +197,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
 
   const handleSubmit = async (e?: React.FormEvent, overrideText?: string) => {
     e?.preventDefault();
-    const messageText = (overrideText ?? input).trim();
-    if (!messageText || isSending) return;
-
-    setErrorMsg('');
-    setInput('');
-    const userMsg: ChatMessage = {
-      id: `msg_${Date.now()}_u`,
-      role: 'user',
-      mode,
-      content: messageText,
-      timestamp: new Date().toISOString(),
-    };
-    onAppendMessages([userMsg]);
-    setIsSending(true);
-
-    try {
-      const reply = await sendAssistantApi({
-        endpoint: mode === 'log-diagnosis' ? 'diagnose' : 'chat',
-        message: messageText,
-        provider: selectedProvider,
-        runbookContext: {
-          product: runbook.product,
-          topic: runbook.topic,
-          environmentScope: runbook.environmentScope,
-          summary: runbook.summary,
-          logDirectories: runbook.logDirectories.map((l) => l.path),
-        },
-        history: [...messages, userMsg].slice(-6).map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
-      });
-
-      const assistantMsg: ChatMessage = {
-        id: `msg_${Date.now()}_a`,
-        role: 'assistant',
-        mode,
-        content: reply.answer,
-        confidenceScore: reply.confidenceScore,
-        needsMoreDetails: reply.needsMoreDetails,
-        clarifyingQuestions: reply.clarifyingQuestions,
-        providerUsed: reply.providerUsed,
-        modelUsed: reply.modelUsed,
-        usedFallback: reply.usedFallback,
-        timestamp: new Date().toISOString(),
-      };
-      onAppendMessages([assistantMsg]);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Assistant request failed.');
-    } finally {
-      setIsSending(false);
-    }
+    await submitMessage(overrideText ?? input, mode);
   };
 
   return (
@@ -214,12 +308,17 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-medium text-slate-700 dark:text-slate-300">
-                    {msg.role === 'user'
-                      ? msg.mode === 'log-diagnosis'
-                        ? 'Pasted Error Log'
-                        : 'You'
-                      : 'Assistant'}
+                  <span className="font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    {msg.role === 'user' ? (
+                      msg.mode === 'log-diagnosis' ? 'Pasted Error Log' : 'You'
+                    ) : msg.providerUsed === 'knowledge-base' ? (
+                      <>
+                        <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Knowledge Base (Direct Match)</span>
+                      </>
+                    ) : (
+                      'Assistant'
+                    )}
                   </span>
                   {msg.role === 'assistant' && msg.confidenceScore && (
                     <span className="font-mono tabular-nums">
@@ -287,6 +386,14 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
           onSubmit={handleSubmit}
           className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] space-y-2"
         >
+          {kbMatchForContext && (
+            <div className="px-2.5 py-1.5 rounded border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                Knowledge Base match: <strong>{kbMatchForContext.topicName}</strong> (will answer directly without AI)
+              </span>
+            </div>
+          )}
           <textarea
             rows={mode === 'log-diagnosis' ? 5 : 2}
             value={input}

@@ -3,8 +3,10 @@ import type {
   EnvironmentScope,
   HelpLink,
   HelpLinkType,
+  KnowledgeEntry,
   MindMapBranch,
   Runbook,
+  RunbookCommand,
 } from '../types';
 
 /**
@@ -217,6 +219,17 @@ export function sanitizeMermaidCode(rawCode: string | undefined, product: string
   }
 
   return cleaned.slice(0, 3000);
+}
+
+export function convertFlowchartDirection(code: string, direction: 'LR' | 'TD'): string {
+  const trimmed = (code || '').trim();
+  if (/^flowchart\s+(TD|TB|LR|RL)\b/i.test(trimmed)) {
+    return trimmed.replace(/^flowchart\s+(TD|TB|LR|RL)\b/i, `flowchart ${direction}`);
+  }
+  if (/^graph\s+(TD|TB|LR|RL)\b/i.test(trimmed)) {
+    return trimmed.replace(/^graph\s+(TD|TB|LR|RL)\b/i, `flowchart ${direction}`);
+  }
+  return trimmed;
 }
 
 export function buildMindMapFromRunbook(runbook: Pick<
@@ -502,4 +515,442 @@ export function createBlankRunbook(
     createdAt: now,
     updatedAt: now,
   };
+}
+
+const KB_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'about', 'what',
+  'when', 'where', 'which', 'how', 'why', 'who', 'can', 'you', 'help', 'issue',
+  'error', 'errors', 'triage', 'guide', 'check', 'using', 'please', 'more',
+  'probable', 'cause', 'troubleshoot', 'troubleshooting', 'give', 'line',
+]);
+
+function tokenizeForMatch(text: string): string[] {
+  return (text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !KB_STOP_WORDS.has(tok));
+}
+
+export function findBestKnowledgeMatch(
+  entries: KnowledgeEntry[],
+  params: { product?: string; topic?: string; queryText?: string }
+): KnowledgeEntry | null {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+
+  const productRaw = (params.product || '').trim().toLowerCase();
+  const topicRaw = (params.topic || '').trim().toLowerCase();
+  const queryRaw = (params.queryText || '').trim().toLowerCase();
+
+  const topicTokens = tokenizeForMatch(topicRaw);
+  const queryTokens = tokenizeForMatch(queryRaw);
+  const productTokens = tokenizeForMatch(productRaw);
+  const searchTokens = Array.from(new Set([...topicTokens, ...queryTokens]));
+
+  if (searchTokens.length === 0 && productTokens.length === 0) return null;
+
+  let bestEntry: KnowledgeEntry | null = null;
+  let bestScore = 0;
+
+  for (const entry of entries) {
+    const entryTopic = (entry.topicName || '').toLowerCase();
+    const entryCommands = (entry.commandsText || '').toLowerCase();
+    const entryUrl = (entry.helpArticleUrl || '').toLowerCase();
+    const entryTopicTokens = new Set(tokenizeForMatch(entryTopic));
+    const entryAllTokens = new Set([
+      ...entryTopicTokens,
+      ...tokenizeForMatch(entryCommands),
+      ...tokenizeForMatch(entryUrl),
+    ]);
+
+    let score = 0;
+
+    if (topicRaw && (entryTopic.includes(topicRaw) || topicRaw.includes(entryTopic))) {
+      score += 12;
+    }
+    if (queryRaw && (entryTopic.includes(queryRaw) || queryRaw.includes(entryTopic))) {
+      score += 12;
+    }
+
+    let topicTokenMatches = 0;
+    for (const tok of searchTokens) {
+      if (entryTopicTokens.has(tok)) {
+        topicTokenMatches += 1;
+        score += 4;
+      } else if (entryAllTokens.has(tok)) {
+        score += 1.5;
+      }
+    }
+
+    let productTokenMatches = 0;
+    for (const tok of productTokens) {
+      if (entryTopicTokens.has(tok)) {
+        productTokenMatches += 1;
+        score += 1;
+      }
+    }
+
+    // Require meaningful topic/query alignment when topic or query is provided,
+    // so searching an unrelated topic on the same product does not falsely match.
+    const hasTopicOrQuery = searchTokens.length > 0;
+    const hasTopicAlignment =
+      (topicRaw && (entryTopic.includes(topicRaw) || topicRaw.includes(entryTopic))) ||
+      (queryRaw && (entryTopic.includes(queryRaw) || queryRaw.includes(entryTopic))) ||
+      topicTokenMatches >= (searchTokens.length <= 2 ? 1 : 2);
+
+    const qualifies = hasTopicOrQuery ? hasTopicAlignment : productTokenMatches > 0;
+
+    if (qualifies && score > bestScore) {
+      bestScore = score;
+      bestEntry = entry;
+    }
+  }
+
+  return bestEntry;
+}
+
+function parseCommandsFromKnowledgeText(
+  commandsText: string,
+  idPrefix: string,
+  os: EnvironmentScope,
+  topicName: string
+): RunbookCommand[] {
+  const lines = (commandsText || '').split(/\r?\n/);
+  const groups: Array<{ title: string; cmdLines: string[] }> = [];
+  let currentTitle = `Reference Commands (${topicName})`;
+  let currentLines: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (currentLines.length > 0) {
+        groups.push({ title: currentTitle, cmdLines: currentLines });
+        currentLines = [];
+        currentTitle = `Additional Commands (${topicName})`;
+      }
+      continue;
+    }
+    if (line.startsWith('#')) {
+      if (currentLines.length > 0) {
+        groups.push({ title: currentTitle, cmdLines: currentLines });
+        currentLines = [];
+      }
+      currentTitle = line.replace(/^#+\s*/, '').trim() || currentTitle;
+    } else {
+      currentLines.push(line);
+    }
+  }
+  if (currentLines.length > 0) {
+    groups.push({ title: currentTitle, cmdLines: currentLines });
+  }
+
+  if (groups.length === 0) {
+    return [
+      {
+        id: `${idPrefix}_cmd_1`,
+        title: `Knowledge Base Snippet (${topicName})`,
+        syntax: commandsText.trim() || '# No commands stored in Knowledge Base',
+        example: commandsText.trim() || '# No example stored in Knowledge Base',
+        explanation: `Retrieved directly from Knowledge Base entry "${topicName}".`,
+        os,
+      },
+    ];
+  }
+
+  return groups.slice(0, 8).map((g, idx) => {
+    const joined = g.cmdLines.join('\n');
+    return {
+      id: `${idPrefix}_cmd_${idx + 1}`,
+      title: g.title.slice(0, 120),
+      syntax: g.cmdLines[0].slice(0, 400),
+      example: joined.slice(0, 600),
+      explanation: `Retrieved directly from Knowledge Base entry "${topicName}".`,
+      os,
+    };
+  });
+}
+
+function buildSafeKbHelpLinks(entry: KnowledgeEntry): HelpLink[] {
+  const sanitized = sanitizeHelpLinks([
+    { title: entry.topicName, url: entry.helpArticleUrl, sourceType: 'official-doc' },
+  ]);
+  if (sanitized.length > 0) return sanitized;
+
+  try {
+    const parsed = new URL(entry.helpArticleUrl.trim());
+    if (parsed.protocol === 'https:') {
+      const domain = parsed.hostname.toLowerCase().replace(/^www\./, '');
+      return [
+        {
+          title: entry.topicName,
+          url: parsed.toString(),
+          sourceType: 'help-article',
+          domain,
+        },
+      ];
+    }
+  } catch {
+    // Ignore invalid URL
+  }
+  return [];
+}
+
+export function buildRunbookFromKnowledgeEntry(
+  entry: KnowledgeEntry,
+  params: {
+    product: string;
+    topic: string;
+    environmentScope: EnvironmentScope;
+    ownerId: string;
+  }
+): Runbook {
+  const now = new Date().toISOString();
+  const id = `rb_kb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const commands = parseCommandsFromKnowledgeText(
+    entry.commandsText,
+    id,
+    params.environmentScope,
+    entry.topicName
+  );
+  const safeName = escapeMermaidLabel(entry.topicName);
+  const safeProduct = escapeMermaidLabel(params.product || 'Platform');
+
+  const rb: Runbook = {
+    id,
+    ownerId: params.ownerId,
+    product: params.product,
+    topic: params.topic || entry.topicName,
+    environmentScope: params.environmentScope,
+    summary: `Loaded directly from Knowledge Base ("${entry.topicName}") without invoking an AI model. Reference article: ${entry.helpArticleUrl}`,
+    dependencies: [
+      {
+        name: 'Knowledge Base Article',
+        role: `Verified documentation reference at ${entry.helpArticleUrl}`,
+        required: true,
+      },
+    ],
+    features: [
+      {
+        name: 'Direct Knowledge Base Retrieval',
+        description: `Instant offline-safe retrieval from stored entry "${entry.topicName}".`,
+      },
+      {
+        name: 'Pre-Validated Command Snippets',
+        description: `${commands.length} command group(s) pulled directly from your Knowledge Base.`,
+      },
+    ],
+    keyTakeaways: [
+      `Pulled directly from Knowledge Base entry "${entry.topicName}" before invoking any AI model.`,
+      `Verify procedure details in the linked help article: ${entry.helpArticleUrl}`,
+      'Update this entry in the Knowledge Base tab whenever commands or portal URLs change.',
+    ],
+    limitations: [
+      {
+        title: 'Knowledge Base Record Scope',
+        detail: 'Content reflects your saved Knowledge Base entry rather than a live AI synthesis.',
+        severity: 'low',
+      },
+    ],
+    expectedBehavior: {
+      status: 'by-design',
+      summary: 'Operating as documented in your curated Knowledge Base.',
+    },
+    commands,
+    troubleshooting: [
+      {
+        id: `${id}_ts_1`,
+        symptom: `Diagnostics for ${params.topic || entry.topicName}`,
+        probableCause: 'Use the verified Knowledge Base commands and help article reference.',
+        steps: [
+          `Open the reference article: ${entry.helpArticleUrl}`,
+          'Run the Knowledge Base verification commands below against your target environment.',
+        ],
+        verificationCommand: commands[0]?.syntax,
+      },
+    ],
+    logDirectories: [
+      {
+        id: `${id}_log_1`,
+        path: entry.helpArticleUrl,
+        os: params.environmentScope,
+        purpose: 'Curated Knowledge Base reference article.',
+        keyFiles: [entry.topicName],
+      },
+    ],
+    helpLinks: buildSafeKbHelpLinks(entry),
+    mindMapBranches: [],
+    mermaidDiagram: `flowchart LR\n  A["${safeProduct}"] --> B["KB: ${safeName}"]\n  B --> C["Review Help Article"]\n  C --> D["Run KB Commands"]\n  D --> E["Verify Health"]`,
+    confidenceScore: {
+      overall: 10,
+      clarity: 10,
+      grounding: 10,
+      completeness: 9,
+      rationale: 'Retrieved directly from curated Knowledge Base records without AI inference.',
+    },
+    needsMoreDetails: false,
+    clarifyingQuestions: [],
+    providerUsed: 'knowledge-base',
+    modelUsed: 'local-kb-retrieval',
+    usedFallback: false,
+    completedStepIds: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  rb.mindMapBranches = buildMindMapFromRunbook(rb);
+  return rb;
+}
+
+export function findBestRunbookMatch(
+  runbooks: Runbook[],
+  params: { product: string; topic: string }
+): Runbook | null {
+  const prod = params.product.trim().toLowerCase();
+  const top = params.topic.trim().toLowerCase();
+  if (!prod || !top) return null;
+
+  const topTokens = tokenizeForMatch(top);
+  let best: Runbook | null = null;
+  let bestScore = 0;
+
+  for (const rb of runbooks) {
+    const rbProd = rb.product.toLowerCase();
+    const rbTop = rb.topic.toLowerCase();
+    const prodMatch = rbProd === prod || rbProd.includes(prod) || prod.includes(rbProd);
+    if (!prodMatch) continue;
+
+    if (rbTop === top || rbTop.includes(top) || top.includes(rbTop)) {
+      return rb;
+    }
+
+    const rbTokens = new Set(tokenizeForMatch(rbTop));
+    const hits = topTokens.filter((t) => rbTokens.has(t)).length;
+    const ratio = topTokens.length > 0 ? hits / topTokens.length : 0;
+    if (hits >= 2 && ratio >= 0.6 && hits > bestScore) {
+      bestScore = hits;
+      best = rb;
+    }
+  }
+
+  return best;
+}
+
+export function formatKnowledgeAssistantAnswer(entry: KnowledgeEntry, question: string): string {
+  const commandsBlock = entry.commandsText.trim()
+    ? `\n\nReference Commands:\n\`\`\`\n${entry.commandsText.trim()}\n\`\`\``
+    : '';
+  return [
+    `Found a direct match in your Knowledge Base for "${entry.topicName}" (fetched directly without calling an AI model).`,
+    question ? `\nMatched query: ${question.slice(0, 140)}` : '',
+    `\nHelp Article: ${entry.helpArticleUrl}${commandsBlock}`,
+  ]
+    .filter(Boolean)
+    .join('');
+}
+
+export function buildOfflineFallbackRunbook(params: {
+  product: string;
+  topic: string;
+  environmentScope: EnvironmentScope;
+  ownerId: string;
+}): Runbook {
+  const now = new Date().toISOString();
+  const id = `rb_local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const safeProduct = escapeMermaidLabel(params.product || 'Platform');
+  const safeTopic = escapeMermaidLabel(params.topic || 'Topic');
+
+  const rb: Runbook = {
+    id,
+    ownerId: params.ownerId,
+    product: params.product,
+    topic: params.topic,
+    environmentScope: params.environmentScope,
+    summary: `Local structured triage template for ${params.product} — ${params.topic}. No live AI backend endpoint was reachable from this static host, so this guide was generated locally without calling an external model. Add a BYOK key in Settings or run the full-stack server (npm run dev) for live AI synthesis.`,
+    dependencies: [
+      {
+        name: `${params.product} Admin / CLI Access`,
+        role: 'Operator permissions and environment target configuration.',
+        required: true,
+      },
+      {
+        name: 'Knowledge Base Entry (Recommended)',
+        role: 'Save verified commands and help URLs in the Knowledge Base tab for instant zero-AI lookup.',
+        required: false,
+      },
+    ],
+    features: [
+      {
+        name: 'Offline-Safe Triage Blueprint',
+        description: `Structured checklist and diagnostic starter for ${params.topic} on ${params.environmentScope}.`,
+      },
+    ],
+    keyTakeaways: [
+      `Verify target environment (${params.environmentScope}) and permissions before applying changes on ${params.product}.`,
+      'Save verified commands for this topic in the Knowledge Base tab so future lookups load instantaneously.',
+      'To enable live AI generation on static hosting, open Settings (gear icon) and configure a BYOK provider key.',
+    ],
+    limitations: [
+      {
+        title: 'Static / Offline Mode',
+        detail: 'Live AI backend (/api/runbook) is unavailable on static hosting unless VITE_API_BASE_URL or a BYOK key in Settings is configured.',
+        severity: 'medium',
+      },
+    ],
+    expectedBehavior: {
+      status: 'na',
+      summary: 'Local blueprint generated offline; verify specific product behavior in official documentation.',
+    },
+    commands: [
+      {
+        id: `${id}_cmd_1`,
+        title: `Verify ${params.product} Status & Context`,
+        syntax: '# Add your product-specific CLI check in Edit or Knowledge Base',
+        example: `# Target: ${params.product} (${params.environmentScope}) — ${params.topic}`,
+        explanation: 'Starter placeholder ready for customization or BYOK AI generation.',
+        os: params.environmentScope,
+      },
+    ],
+    troubleshooting: [
+      {
+        id: `${id}_ts_1`,
+        symptom: `Investigating ${params.topic} on ${params.product}`,
+        probableCause: 'Check permissions, recent configuration changes, and service logs.',
+        steps: [
+          `Confirm environment scope (${params.environmentScope}) and active credentials.`,
+          'Inspect recent error logs and configuration deltas.',
+          'Once resolved, add the verified commands to the Knowledge Base tab for instant reuse.',
+        ],
+      },
+    ],
+    logDirectories: [
+      {
+        id: `${id}_log_1`,
+        path: params.environmentScope === 'linux' ? '/var/log/' : 'Admin Setup -> Audit / Event Logs',
+        os: params.environmentScope,
+        purpose: `Primary diagnostic logs for ${params.product}.`,
+        keyFiles: ['error.log', 'audit.log'],
+      },
+    ],
+    helpLinks: [],
+    mindMapBranches: [],
+    mermaidDiagram: `flowchart LR\n  A["${safeProduct}"] --> B["Scope: ${safeTopic}"]\n  B --> C["Check Permissions & Logs"]\n  C --> D["Save Verified Fix to KB"]`,
+    confidenceScore: {
+      overall: 5,
+      clarity: 7,
+      grounding: 4,
+      completeness: 4,
+      rationale: 'Local fallback blueprint created without live AI backend; add a BYOK key in Settings or save details in Knowledge Base.',
+    },
+    needsMoreDetails: false,
+    clarifyingQuestions: [],
+    providerUsed: 'local-catalog',
+    modelUsed: 'offline-local-blueprint',
+    usedFallback: true,
+    completedStepIds: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  rb.mindMapBranches = buildMindMapFromRunbook(rb);
+  return rb;
 }

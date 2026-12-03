@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Key, Shield, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Key, Shield, Trash2, X } from 'lucide-react';
 import type { ProviderId } from '../types';
+import { clearSessionByokConfig, loadSessionByokConfig } from '../services/apiClient';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -23,19 +24,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [model, setModel] = useState('');
   const [savedSuccess, setSavedSuccess] = useState(false);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const existing = loadSessionByokConfig();
+    if (existing) {
+      setProvider(existing.provider);
+      setApiKey(existing.apiKey);
+      setBaseUrl(existing.baseUrl || '');
+      setModel(existing.model || '');
+    } else {
+      setProvider(selectedProvider);
+      setApiKey('');
+      setBaseUrl('');
+      setModel('');
+    }
+  }, [isOpen, selectedProvider]);
+
   if (!isOpen) return null;
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     onSelectProvider(provider);
-    if (apiKey.trim()) {
-      onSaveCustomKey(provider, apiKey.trim(), baseUrl.trim(), model.trim());
-    }
+    onSaveCustomKey(provider, apiKey.trim(), baseUrl.trim(), model.trim());
     setSavedSuccess(true);
     setTimeout(() => {
       setSavedSuccess(false);
       onClose();
     }, 900);
+  };
+
+  const handleClear = () => {
+    clearSessionByokConfig();
+    setApiKey('');
+    setBaseUrl('');
+    setModel('');
   };
 
   return (
@@ -75,18 +97,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              API Key ({provider === 'openrouter' ? 'OpenRouter Key' : provider === 'custom' ? 'Custom API Key' : 'Gemini Key'})
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                API Key ({provider === 'openrouter' ? 'OpenRouter Key' : provider === 'custom' ? 'Custom API Key' : 'Gemini Key'})
+              </label>
+              {apiKey && (
+                <button
+                  type="button"
+                  onClick={handleClear}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-red-600"
+                >
+                  <Trash2 className="w-3 h-3" /> Clear key
+                </button>
+              )}
+            </div>
             <input
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder="Paste your API key securely..."
+              placeholder="Paste your API key for this browser session..."
               className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
             />
             <p className="text-[11px] text-slate-500 mt-1">
-              Keys are held securely in session memory and never committed or logged.
+              Held only in this browser tab&apos;s sessionStorage for direct BYOK requests on static hosting; never committed or logged.
             </p>
           </div>
 
@@ -121,7 +154,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div className="flex items-center gap-2 p-3 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
             <Shield className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Server proxy enforces SSRF protection and Zod payload validation on all requests.</span>
+            <span>Knowledge Base matches always resolve locally first. BYOK keys enable live AI fallback when hosted statically.</span>
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">

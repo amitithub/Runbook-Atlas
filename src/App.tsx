@@ -26,8 +26,19 @@ import type {
   ProviderStatus,
   Runbook,
 } from './types';
-import { buildMindMapFromRunbook, createBlankRunbook } from './utils/runbookUtils';
-import { fetchProviders, generateRunbookApi } from './services/apiClient';
+import {
+  buildOfflineFallbackRunbook,
+  buildRunbookFromKnowledgeEntry,
+  createBlankRunbook,
+  findBestKnowledgeMatch,
+  findBestRunbookMatch,
+} from './utils/runbookUtils';
+import {
+  fetchProviders,
+  generateRunbookApi,
+  saveSessionByokConfig,
+  StaticBackendUnavailableError,
+} from './services/apiClient';
 import {
   SEED_KNOWLEDGE,
   createCloudRunbook,
@@ -131,6 +142,7 @@ export default function App() {
   const [osFilter, setOsFilter] = useState<EnvironmentScope>('all');
   const [isGenerating, setIsGenerating] = useState(false);
   const [bannerError, setBannerError] = useState('');
+  const [bannerNotice, setBannerNotice] = useState('');
 
   // Providers & Settings modal state
   const [providers, setProviders] = useState<ProviderStatus[]>([
@@ -340,6 +352,15 @@ export default function App() {
     [user]
   );
 
+  const kbMatchPreview = useMemo(
+    () =>
+      findBestKnowledgeMatch(knowledgeEntries, {
+        product: productInput,
+        topic: topicInput,
+      }),
+    [knowledgeEntries, productInput, topicInput]
+  );
+
   // --- AI Runbook Generation & KB Fallback Handler (F-01, F-02, F-08) ---
   const handleGenerateRunbook = async (e?: React.FormEvent, extraContext?: string) => {
     e?.preventDefault();
@@ -351,114 +372,67 @@ export default function App() {
     }
 
     setBannerError('');
+    setBannerNotice('');
     setIsGenerating(true);
     setActiveTab('runbooks');
 
     try {
-      // Check Knowledge Base first before invoking AI API
-      const normalizedTopic = topic.toLowerCase();
-      const normalizedProduct = product.toLowerCase();
-      const matchedKb = knowledgeEntries.find(
-        (k) =>
-          k.topicName.toLowerCase().includes(normalizedTopic) ||
-          normalizedTopic.includes(k.topicName.toLowerCase()) ||
-          k.topicName.toLowerCase().includes(normalizedProduct)
-      );
-
+      // 1. Always check Knowledge Base first before calling any AI model
+      const matchedKb = findBestKnowledgeMatch(knowledgeEntries, { product, topic });
       if (matchedKb && !extraContext) {
-        // Pull data directly from Knowledge Base and synthesize runbook instantly
-        const now = new Date().toISOString();
-        const kbRunbook: Runbook = {
-          id: `rb_kb_${Date.now()}`,
-          ownerId: user?.uid || 'guest',
+        const kbRunbook = buildRunbookFromKnowledgeEntry(matchedKb, {
           product,
           topic,
           environmentScope: envInput,
-          summary: `Pulled directly from Knowledge Base ("${matchedKb.topicName}"). Help article reference: ${matchedKb.helpArticleUrl}`,
-          dependencies: [
-            { name: 'Knowledge Base Entry', role: matchedKb.helpArticleUrl, required: true },
-          ],
-          features: [
-            { name: 'Verified KB Record', description: `Sourced directly from local knowledge base repository: ${matchedKb.topicName}` },
-          ],
-          keyTakeaways: [
-            `Always verify against official documentation at ${matchedKb.helpArticleUrl}.`,
-            'Reference commands pulled directly from pre-configured knowledge base entries.',
-          ],
-          limitations: [
-            { title: 'Knowledge Base Record Scope', detail: 'This runbook was synthesized directly from user-maintained knowledge base records.', severity: 'low' },
-          ],
-          expectedBehavior: { status: 'by-design', summary: 'Operating as documented in Knowledge Base.' },
-          commands: [
-            {
-              id: `kb_cmd_${Date.now()}`,
-              title: 'Quick Reference Commands (From KB)',
-              syntax: matchedKb.commandsText || '# No commands stored',
-              example: matchedKb.commandsText || '# No example stored',
-              explanation: `Retrieved from knowledge base entry for ${matchedKb.topicName}.`,
-              os: envInput,
-            },
-          ],
-          troubleshooting: [
-            {
-              id: `kb_ts_${Date.now()}`,
-              symptom: `Issues related to ${topic}`,
-              probableCause: 'Refer to knowledge base help article and command snippets above.',
-              steps: [
-                'Review the help article reference link.',
-                'Copy and execute the reference commands.',
-              ],
-              verificationCommand: matchedKb.commandsText.split('\n')[0] || undefined,
-            },
-          ],
-          logDirectories: [
-            {
-              id: `kb_log_${Date.now()}`,
-              path: matchedKb.helpArticleUrl,
-              os: envInput,
-              purpose: 'Official help article portal reference.',
-              keyFiles: ['Knowledge Article'],
-            },
-          ],
-          helpLinks: [
-            { title: matchedKb.topicName, url: matchedKb.helpArticleUrl, sourceType: 'official-doc', domain: 'help.salesforce.com' },
-          ],
-          mindMapBranches: [],
-          mermaidDiagram: `flowchart TD\n  A["Knowledge Base: ${matchedKb.topicName.replace(/"/g, '\\"')}"] --> B["Review Help Article"]\n  B --> C["Execute Stored Commands"]\n  C --> D["Verify System Health"]`,
-          confidenceScore: {
-            overall: 10,
-            clarity: 10,
-            grounding: 10,
-            completeness: 10,
-            rationale: 'Pulled instantly and verified from local Knowledge Base records.',
-          },
-          needsMoreDetails: false,
-          clarifyingQuestions: [],
-          providerUsed: 'knowledge-base',
-          modelUsed: 'local-kb-retrieval',
-          usedFallback: false,
-          completedStepIds: [],
-          createdAt: now,
-          updatedAt: now,
-        };
-        kbRunbook.mindMapBranches = buildMindMapFromRunbook(kbRunbook);
+          ownerId: user?.uid || 'guest',
+        });
         await persistNewRunbook(kbRunbook);
-        setIsGenerating(false);
+        setBannerNotice(
+          `Loaded directly from Knowledge Base ("${matchedKb.topicName}") without invoking an AI model.`
+        );
         return;
       }
 
-      // Otherwise fall back to AI generation API
-      const generated = await generateRunbookApi({
-        product,
-        topic,
-        environmentScope: envInput,
-        extraContext,
-        provider: selectedProvider,
-      });
-      await persistNewRunbook({
-        ...generated,
-        ownerId: user?.uid || 'guest',
-      });
+      // 2. Call AI generation API (with automatic session BYOK fallback on static hosting)
+      try {
+        const generated = await generateRunbookApi({
+          product,
+          topic,
+          environmentScope: envInput,
+          extraContext,
+          provider: selectedProvider,
+        });
+        await persistNewRunbook({
+          ...generated,
+          ownerId: user?.uid || 'guest',
+        });
+      } catch (apiErr) {
+        if (apiErr instanceof StaticBackendUnavailableError) {
+          // 3. Static host (405/404) without BYOK key: check saved/seed runbooks first, else local blueprint
+          const matchedExisting = findBestRunbookMatch(runbooks, { product, topic });
+          if (matchedExisting && !extraContext) {
+            setActiveRunbookId(matchedExisting.id);
+            setOsFilter('all');
+            setBannerNotice(
+              `Opened matching guide "${matchedExisting.topic}" from your library (static hosting mode — add a BYOK key in Settings for live AI generation).`
+            );
+            return;
+          }
+
+          const localBlueprint = buildOfflineFallbackRunbook({
+            product,
+            topic,
+            environmentScope: envInput,
+            ownerId: user?.uid || 'guest',
+          });
+          await persistNewRunbook(localBlueprint);
+          setBannerNotice(
+            'Live AI endpoint unavailable on static hosting (no backend proxy configured). Created a local reference blueprint — add a BYOK key in Settings or save verified snippets in Knowledge Base.'
+          );
+          return;
+        }
+        throw apiErr;
+      }
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : 'Unable to generate runbook.');
     } finally {
@@ -878,6 +852,34 @@ export default function App() {
 
                     </div>
 
+                  {kbMatchPreview && (
+                    <div className="px-3 py-2 rounded-md border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Knowledge Base match ready: <strong>{kbMatchPreview.topicName}</strong> — clicking Generate Guide will load directly from your Knowledge Base without calling AI.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateRunbook()}
+                        className="font-medium underline underline-offset-2 hover:text-emerald-950 dark:hover:text-emerald-100 whitespace-nowrap"
+                      >
+                        Load from KB now
+                      </button>
+                    </div>
+                  )}
+
+                  {bannerNotice && (
+                    <div className="p-3 rounded-md border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between gap-2">
+                      <span>{bannerNotice}</span>
+                      <button
+                        type="button"
+                        onClick={() => setBannerNotice('')}
+                        className="text-blue-700 dark:text-blue-300 hover:underline shrink-0"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+
                   {bannerError && (
                     <div className="p-3 rounded-md border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
                       {bannerError}
@@ -966,8 +968,17 @@ export default function App() {
         onClose={() => setIsSettingsOpen(false)}
         selectedProvider={selectedProvider}
         onSelectProvider={setSelectedProvider}
-        onSaveCustomKey={(prov, _key, _url, _mod) => {
+        onSaveCustomKey={(prov, key, url, mod) => {
           setSelectedProvider(prov);
+          saveSessionByokConfig({
+            provider: prov,
+            apiKey: key,
+            baseUrl: url,
+            model: mod,
+          });
+          void fetchProviders().then((list) => {
+            if (list.length > 0) setProviders(list);
+          });
         }}
       />
 
@@ -1010,6 +1021,7 @@ export default function App() {
           providers={providers}
           selectedProvider={selectedProvider}
           onSelectProvider={setSelectedProvider}
+          knowledgeEntries={knowledgeEntries}
           prefilledPrompt={prefilledPrompt}
           onConsumePrefilledPrompt={() => setPrefilledPrompt('')}
         />
