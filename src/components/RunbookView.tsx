@@ -18,6 +18,7 @@ import {
 import type { EnvironmentScope, Runbook } from '../types';
 import { serializeRunbookToMarkdown } from '../utils/runbookUtils';
 import { TopicVisuals } from './TopicVisuals';
+import { TtsButton } from './TtsButton';
 
 interface RunbookViewProps {
   runbook: Runbook;
@@ -35,7 +36,7 @@ interface RunbookViewProps {
 
 const OS_OPTIONS: Array<{ value: EnvironmentScope; label: string }> = [
   { value: 'all', label: 'All' },
-  { value: 'cloud', label: 'Cloud' },
+  { value: 'mac', label: 'Mac' },
   { value: 'linux', label: 'Linux' },
   { value: 'windows', label: 'Windows' },
 ];
@@ -134,11 +135,6 @@ export const RunbookView: React.FC<RunbookViewProps> = ({
               <span className="font-medium text-blue-700 dark:text-blue-400">{runbook.product}</span>
               <span aria-hidden="true">·</span>
               <span>Environment: {runbook.environmentScope}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                Model: {runbook.modelUsed}
-                {runbook.usedFallback ? ' (Fallback)' : ''}
-              </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
               {runbook.topic}
@@ -294,9 +290,12 @@ export const RunbookView: React.FC<RunbookViewProps> = ({
       {/* Section 1: Summary & Trusted Official Resources (F-01, F-03) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 space-y-3">
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            Plain-Language Summary
-          </h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              Summary
+            </h2>
+            <TtsButton textToSpeak={`${runbook.product} ${runbook.topic}. ${runbook.summary}`} />
+          </div>
           <p className="text-[15px] leading-relaxed text-slate-700 dark:text-slate-300 max-w-prose">
             {runbook.summary}
           </p>
@@ -305,7 +304,7 @@ export const RunbookView: React.FC<RunbookViewProps> = ({
         <div className="lg:col-span-5 border border-slate-200 dark:border-slate-800 rounded-lg p-5 bg-slate-50/50 dark:bg-slate-900/50 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Trusted Official Docs, Articles &amp; Videos
+              Help Articles &amp; Knowledge Base
             </h2>
             <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
               {runbook.helpLinks.length} verified
@@ -353,7 +352,7 @@ export const RunbookView: React.FC<RunbookViewProps> = ({
       </section>
 
       {/* Section 2: Interactive Mind Map & Mermaid Flowchart (F-06) */}
-      <TopicVisuals runbook={runbook} theme={theme} onJumpToSection={jumpToSection} />
+      <TopicVisuals runbook={runbook} theme={theme} />
 
       {/* Section 3: Dependencies & Core Features */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -458,6 +457,37 @@ export const RunbookView: React.FC<RunbookViewProps> = ({
             ))}
           </ul>
         </div>
+      </section>
+
+      {/* Section 5: Expected Behavior & Design Status */}
+      <section className="border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4 bg-slate-50/50 dark:bg-slate-900/50">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            Expected Behavior &amp; Design Status
+          </h2>
+          <span
+            className={`px-2.5 py-1 text-xs font-semibold rounded-full uppercase tracking-wide ${
+              runbook.expectedBehavior?.status === 'by-design'
+                ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                : runbook.expectedBehavior?.status === 'known-issue'
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                : runbook.expectedBehavior?.status === 'expected'
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300'
+            }`}
+          >
+            {runbook.expectedBehavior?.status === 'by-design'
+              ? 'By Design'
+              : runbook.expectedBehavior?.status === 'known-issue'
+              ? 'Known Issue'
+              : runbook.expectedBehavior?.status === 'expected'
+              ? 'Expected Behavior: Yes'
+              : 'N/A'}
+          </span>
+        </div>
+        <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+          {runbook.expectedBehavior?.summary || 'Standard expected platform behavior.'}
+        </p>
       </section>
 
       {/* Section 5: OS Filter + Syntax & Commands Playbook (F-01, F-10) */}

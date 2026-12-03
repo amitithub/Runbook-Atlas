@@ -12,7 +12,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { SEED_RUNBOOKS, SEED_TEMPLATES } from '../data/seedData';
-import type { ChatMessage, CustomerTemplate, Runbook } from '../types';
+import type { ChatMessage, CustomerTemplate, KnowledgeEntry, Runbook } from '../types';
 import { buildMindMapFromRunbook, normalizeConfidenceScore, sanitizeMermaidCode } from '../utils/runbookUtils';
 
 const LS_RUNBOOKS_KEY = 'runbook_atlas_runbooks_v1';
@@ -283,6 +283,134 @@ export async function deleteCloudTemplate(userId: string, templateId: string): P
   const path = `users/${userId}/templates/${safeId}`;
   try {
     await deleteDoc(doc(db, 'users', userId, 'templates', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Knowledge Base Storage & Sync ---
+
+export const SEED_KNOWLEDGE: KnowledgeEntry[] = [
+  {
+    id: 'kn_1',
+    ownerId: 'guest',
+    topicName: 'Tableau Next Workspace Permissions',
+    helpArticleUrl: 'https://help.tableau.com/',
+    commandsText: 'sf org login web --alias prod\nsf data query --query "SELECT Assignee.Username FROM PermissionSetAssignment"',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z',
+  },
+  {
+    id: 'kn_2',
+    ownerId: 'guest',
+    topicName: 'Salesforce Flow Governor Limits Triage',
+    helpArticleUrl: 'https://help.salesforce.com/s/',
+    commandsText: 'sf apex run --file scripts/apex/checkLimits.apex --target-org prod\nsf data query --query "SELECT Id, NumberOfErrors FROM FlowExecutionErrorEvent"',
+    createdAt: '2026-12-01T10:30:00.000Z',
+    updatedAt: '2026-12-01T10:30:00.000Z',
+  },
+];
+
+const LS_KNOWLEDGE_KEY = 'runbook_atlas_knowledge_v1';
+
+export function loadLocalKnowledge(): KnowledgeEntry[] {
+  try {
+    const raw = localStorage.getItem(LS_KNOWLEDGE_KEY);
+    if (!raw) return SEED_KNOWLEDGE;
+    const parsed = JSON.parse(raw) as KnowledgeEntry[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : SEED_KNOWLEDGE;
+  } catch {
+    return SEED_KNOWLEDGE;
+  }
+}
+
+export function saveLocalKnowledge(entries: KnowledgeEntry[]): void {
+  try {
+    localStorage.setItem(LS_KNOWLEDGE_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore private mode
+  }
+}
+
+function clampKnowledgeForFirestore(entry: KnowledgeEntry, userId: string, isCreate: boolean) {
+  const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const base = {
+    id: safeId,
+    ownerId: userId,
+    topicName: entry.topicName.trim().slice(0, 140) || 'Topic',
+    helpArticleUrl: entry.helpArticleUrl.trim().slice(0, 400) || 'https://help.salesforce.com/s/',
+    commandsText: entry.commandsText.trim().slice(0, 5000) || '',
+    updatedAt: serverTimestamp(),
+  };
+  if (isCreate) {
+    return { ...base, createdAt: serverTimestamp() };
+  }
+  return base;
+}
+
+export function subscribeUserKnowledge(
+  userId: string,
+  onData: (entries: KnowledgeEntry[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = `users/${userId}/knowledge`;
+  const q = query(collection(db, 'users', userId, 'knowledge'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: KnowledgeEntry[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: userId,
+          topicName: String(data.topicName || ''),
+          helpArticleUrl: String(data.helpArticleUrl || ''),
+          commandsText: String(data.commandsText || ''),
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      });
+      items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function createCloudKnowledge(userId: string, entry: KnowledgeEntry): Promise<void> {
+  const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${userId}/knowledge/${safeId}`;
+  try {
+    const payload = clampKnowledgeForFirestore(entry, userId, true);
+    await setDoc(doc(db, 'users', userId, 'knowledge', safeId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudKnowledge(userId: string, entry: KnowledgeEntry): Promise<void> {
+  const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${userId}/knowledge/${safeId}`;
+  try {
+    const full = clampKnowledgeForFirestore(entry, userId, false);
+    const { id: _id, ownerId: _ownerId, ...editable } = full;
+    await updateDoc(doc(db, 'users', userId, 'knowledge', safeId), editable);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudKnowledge(userId: string, entryId: string): Promise<void> {
+  const safeId = entryId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${userId}/knowledge/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'knowledge', safeId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

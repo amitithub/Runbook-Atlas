@@ -273,6 +273,44 @@ export function buildMindMapFromRunbook(runbook: Pick<
   return branches;
 }
 
+export function buildMindMapMermaidCode(runbook: Pick<
+  Runbook,
+  'product' | 'topic' | 'dependencies' | 'features' | 'commands' | 'troubleshooting' | 'logDirectories' | 'limitations' | 'mindMapBranches'
+>): string {
+  const branches = buildMindMapFromRunbook(runbook);
+  const sanitizeText = (txt: string) =>
+    (txt || '').replace(/["'`\\()[\]{}:;<>|#]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const safeTitle = sanitizeText(runbook.product || 'Runbook');
+  const safeTopic = sanitizeText(runbook.topic || 'Atlas');
+
+  const lines: string[] = [
+    'flowchart TB',
+    `  root["${safeTitle} - ${safeTopic}"]`
+  ];
+
+  let branchCounter = 0;
+  for (const branch of branches) {
+    branchCounter++;
+    const bId = `b_${branchCounter}`;
+    const branchLabel = sanitizeText(branch.label);
+    if (!branchLabel) continue;
+    lines.push(`  root --> ${bId}["${branchLabel}"]`);
+
+    let childCounter = 0;
+    for (const child of branch.children) {
+      childCounter++;
+      const cId = `c_${branchCounter}_${childCounter}`;
+      const childLabel = sanitizeText(child).slice(0, 30);
+      if (childLabel) {
+        lines.push(`  ${bId} --> ${cId}["${childLabel}"]`);
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
 /**
  * Replaces {{variable}} placeholders in Customer Email & Chat templates (F-07).
  */
@@ -396,7 +434,7 @@ export function createBlankRunbook(
   ownerId: string,
   product = 'Salesforce CRM',
   topic = 'New Operational Runbook',
-  environmentScope: EnvironmentScope = 'cloud'
+  environmentScope: EnvironmentScope = 'all'
 ): Runbook {
   const now = new Date().toISOString();
   const id = `rb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -442,6 +480,10 @@ export function createBlankRunbook(
       },
     ],
     helpLinks: [],
+    expectedBehavior: {
+      status: 'by-design',
+      summary: 'This behavior is intended by design within current product architecture specifications.',
+    },
     mindMapBranches: [],
     mermaidDiagram: sanitizeMermaidCode('', product, topic),
     confidenceScore: {

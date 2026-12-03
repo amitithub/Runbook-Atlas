@@ -90,7 +90,7 @@ export const TemplatesStudio: React.FC<TemplatesStudioProps> = ({
     setFormName(tpl.name);
     setFormChannel(tpl.channel);
     setFormCategory(tpl.category);
-    setFormSubject(tpl.subject);
+    setFormSubject(tpl.subject || '');
     setFormBody(tpl.body);
   };
 

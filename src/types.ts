@@ -1,4 +1,4 @@
-export type EnvironmentScope = 'all' | 'linux' | 'windows' | 'cloud';
+export type EnvironmentScope = 'all' | 'linux' | 'windows' | 'mac';
 
 export type ProviderId = 'gemini' | 'openrouter' | 'custom';
 
@@ -67,6 +67,11 @@ export interface MindMapBranch {
   children: string[];
 }
 
+export interface ExpectedBehaviorInfo {
+  status: 'by-design' | 'known-issue' | 'expected' | 'na';
+  summary: string;
+}
+
 export interface Runbook {
   id: string;
   ownerId: string;
@@ -78,6 +83,7 @@ export interface Runbook {
   features: RunbookFeature[];
   keyTakeaways: string[];
   limitations: RunbookLimitation[];
+  expectedBehavior: ExpectedBehaviorInfo;
   commands: RunbookCommand[];
   troubleshooting: TroubleshootingItem[];
   logDirectories: LogDirectory[];
@@ -101,8 +107,18 @@ export interface CustomerTemplate {
   name: string;
   channel: 'email' | 'chat';
   category: string;
-  subject: string;
+  subject?: string;
   body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeEntry {
+  id: string;
+  ownerId: string;
+  topicName: string;
+  helpArticleUrl: string;
+  commandsText: string;
   createdAt: string;
   updatedAt: string;
 }

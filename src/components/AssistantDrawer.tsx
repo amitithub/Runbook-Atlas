@@ -106,8 +106,6 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
     }
   };
 
-  const activeProviderMeta = providers.find((p) => p.id === selectedProvider);
-
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 no-print">
       <div
@@ -176,36 +174,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
               Diagnose Error Log
             </button>
           </div>
-
-          <div className="flex items-center gap-2">
-            <label htmlFor="drawer-provider" className="text-xs text-slate-500 dark:text-slate-400">
-              Provider:
-            </label>
-            <select
-              id="drawer-provider"
-              value={selectedProvider}
-              onChange={(e) => onSelectProvider(e.target.value as ProviderId)}
-              className="px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
-            >
-              {providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label} {p.configured ? '' : '(Set Secret)'}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
-
-        {/* Provider Routing Transparency Note */}
-        {activeProviderMeta && (
-          <div className="px-5 py-2 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-950/40">
-            <span className="font-mono">
-              {activeProviderMeta.primaryModel}
-              {activeProviderMeta.fallbackModel ? ` -> ${activeProviderMeta.fallbackModel} on 429` : ''}
-            </span>
-            <span> · Keys stay secured on the server via Settings &gt; Secrets.</span>
-          </div>
-        )}
 
         {/* Messages Feed */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
@@ -254,8 +223,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
                   </span>
                   {msg.role === 'assistant' && msg.confidenceScore && (
                     <span className="font-mono tabular-nums">
-                      Score: {msg.confidenceScore.overall}/10 · {msg.modelUsed}
-                      {msg.usedFallback ? ' (Fallback)' : ''}
+                      Score: {msg.confidenceScore.overall}/10
                     </span>
                   )}
                 </div>

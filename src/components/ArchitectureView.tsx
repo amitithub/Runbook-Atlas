@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { ArrowRight, Play, ShieldCheck, Zap } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { ArrowRight, Play, ShieldCheck, Zap, Box } from 'lucide-react';
 import { FEATURE_REGISTRY } from '../data/seedData';
 
 interface ArchNode {
@@ -8,57 +9,73 @@ interface ArchNode {
   layer: string;
   role: string;
   securityNote: string;
+  position: [number, number, number];
+  color: number;
 }
 
 const ARCH_NODES: ArchNode[] = [
   {
     id: 'client',
-    label: 'Client SPA (Desktop / Mobile / GitHub Pages)',
+    label: 'Client SPA (React 19 + Vite)',
     layer: 'Presentation',
-    role: 'React 19 + TypeScript workspace hosting Runbook CRUD, Mind Map & Mermaid diagrams, Customer Templates CRUD, and Slide-Over Assistant.',
-    securityNote: 'Safe React bindings only; zero raw API secrets stored in localStorage or client bundles.',
+    role: 'React workspace hosting Runbook CRUD, Mermaid flowcharts, Customer Templates, and Slide-Over Assistant.',
+    securityNote: 'Safe React bindings only; zero raw API secrets stored in client bundles.',
+    position: [-4, 2, 0],
+    color: 0x3b82f6, // blue
   },
   {
     id: 'firebase',
     label: 'Firebase Auth + Cloud Firestore',
     layer: 'Cross-Device Sync',
-    role: 'Google Email Sign-In synchronizes user Runbooks, Templates, and Troubleshooting Checklists across desktop and mobile browsers in real time.',
-    securityNote: 'Owner-only Firestore rules enforce email_verified, strict schema keys, immutable ownerId, and server timestamps.',
+    role: 'Real-time synchronization of user Runbooks and Templates across desktop and mobile devices.',
+    securityNote: 'Owner-only Firestore rules enforce email verification and server timestamps.',
+    position: [-4, -2, 0],
+    color: 0xf59e0b, // amber
   },
   {
     id: 'gateway',
     label: 'Express Security Gateway (/api/*)',
     layer: 'API Layer',
-    role: 'Validates all payloads via Zod schemas, enforces per-IP sliding-window rate limits, strips x-powered-by, and guards against SSRF.',
-    securityNote: 'All provider API keys live exclusively in server process.env (Settings > Secrets).',
+    role: 'Validates payloads via Zod, enforces sliding-window rate limits, and guards against SSRF.',
+    securityNote: 'All provider API keys live exclusively in server process.env.',
+    position: [-1, 0, 0],
+    color: 0x10b981, // emerald
   },
   {
     id: 'router',
     label: 'Multi-Provider AI Router',
     layer: 'Orchestration',
-    role: 'Routes requests to Gemini free tier (default), OpenRouter, or a public HTTPS OpenAI-compatible provider based on server Secrets.',
+    role: 'Routes requests to Gemini free tier (default), OpenRouter, or custom OpenAI endpoints.',
     securityNote: 'Blocks private IPv4/IPv6, localhost, and cloud metadata IPs on custom endpoints.',
+    position: [2, 1.5, 0],
+    color: 0x8b5cf6, // purple
   },
   {
     id: 'primary',
-    label: 'Primary Free Model (gemini-4-hydrogen)',
+    label: 'Primary Model (gemini-4-hydrogen)',
     layer: 'Upstream AI',
-    role: 'Generates structured runbooks with Google Search grounding and contextual Q&A / error log diagnosis.',
-    securityNote: 'Returns grounded reference URLs filtered against the trusted corporate domain allowlist.',
+    role: 'Generates structured runbooks with Google Search grounding and contextual Q&A.',
+    securityNote: 'Returns grounded reference URLs filtered against trusted corporate domains.',
+    position: [5, 2.5, 0],
+    color: 0xec4899, // pink
   },
   {
     id: 'fallback',
     label: 'Rate-Limit Fallback (gemini-3.1-flash-lite)',
     layer: 'Resilience',
-    role: 'Triggered automatically after 350ms backoff whenever upstream returns HTTP 429 (RESOURCE_EXHAUSTED) or 503.',
-    securityNote: 'Explicitly reports fallback status to the UI—never masks failures with fake hardcoded answers.',
+    role: 'Triggered automatically after 350ms backoff whenever upstream returns HTTP 429.',
+    securityNote: 'Explicitly reports fallback status to UI without masking failures.',
+    position: [5, 0, 0],
+    color: 0x6366f1, // indigo
   },
   {
     id: 'gate',
-    label: 'Trusted URL & 1–10 Confidence Gate',
+    label: 'Trusted URL & Confidence Gate',
     layer: 'Post-Processing',
-    role: 'Sanitizes all official doc/video links (https:// allowlist), sanitizes Mermaid code, and caps confidence <= 5/10 if context is insufficient.',
-    securityNote: 'Prevents javascript:/data: injection and blocks overconfident answers when details are missing.',
+    role: 'Sanitizes official doc links (https:// allowlist), Mermaid code, and caps confidence scores.',
+    securityNote: 'Prevents script injection and blocks overconfident answers.',
+    position: [5, -2.5, 0],
+    color: 0x14b8a6, // teal
   },
 ];
 
@@ -69,6 +86,126 @@ export const ArchitectureView: React.FC = () => {
   const [selectedNodeId, setSelectedNodeId] = useState<string>('gateway');
   const [activeFlow, setActiveFlow] = useState<'none' | 'standard' | 'fallback'>('none');
   const [stepIdx, setStepIdx] = useState<number>(-1);
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+
+  // Three.js 3D Interactive Topology Scene
+  useEffect(() => {
+    const container = canvasContainerRef.current;
+    if (!container) return;
+
+    const width = container.clientWidth || 600;
+    const height = 360;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0f172a); // dark slate background
+
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 1000);
+    camera.position.set(0, 0, 11);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.replaceChildren(renderer.domElement);
+
+    // Add ambient and directional lights
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(5, 5, 5);
+    scene.add(dirLight);
+
+    // Create meshes for nodes
+    const nodeMeshes: Record<string, THREE.Mesh> = {};
+    const geometry = new THREE.SphereGeometry(0.45, 32, 32);
+
+    ARCH_NODES.forEach((node) => {
+      const material = new THREE.MeshStandardMaterial({
+        color: node.color,
+        roughness: 0.3,
+        metalness: 0.2,
+        emissive: node.color,
+        emissiveIntensity: node.id === selectedNodeId ? 0.6 : 0.2,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(...node.position);
+      mesh.userData = { id: node.id };
+      scene.add(mesh);
+      nodeMeshes[node.id] = mesh;
+    });
+
+    // Create connecting lines between nodes
+    const lineMaterial = new THREE.LineBasicMaterial({ color: 0x334155, linewidth: 2 });
+    const connections = [
+      ['client', 'gateway'],
+      ['client', 'firebase'],
+      ['gateway', 'router'],
+      ['router', 'primary'],
+      ['router', 'fallback'],
+      ['primary', 'gate'],
+      ['fallback', 'gate'],
+      ['gate', 'firebase'],
+    ];
+
+    const lineObjects: THREE.Line[] = [];
+    connections.forEach(([fromId, toId]) => {
+      const fromNode = ARCH_NODES.find((n) => n.id === fromId);
+      const toNode = ARCH_NODES.find((n) => n.id === toId);
+      if (fromNode && toNode) {
+        const points = [
+          new THREE.Vector3(...fromNode.position),
+          new THREE.Vector3(...toNode.position),
+        ];
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
+        const line = new THREE.Line(lineGeo, lineMaterial);
+        scene.add(line);
+        lineObjects.push(line);
+      }
+    });
+
+    // Animation loop & slow rotation
+    let animationFrameId: number;
+    let clock = new THREE.Clock();
+
+    const animate = () => {
+      animationFrameId = requestAnimationFrame(animate);
+      const elapsedTime = clock.getElapsedTime();
+
+      // Subtle floating rotation of nodes
+      Object.entries(nodeMeshes).forEach(([id, mesh], idx) => {
+        mesh.rotation.x = elapsedTime * 0.4 + idx;
+        mesh.rotation.y = elapsedTime * 0.5;
+        // Pulse selected or active nodes
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        if (id === selectedNodeId) {
+          mat.emissiveIntensity = 0.5 + Math.sin(elapsedTime * 4) * 0.3;
+        } else {
+          mat.emissiveIntensity = 0.2;
+        }
+      });
+
+      renderer.render(scene, camera);
+    };
+
+    animate();
+
+    // Resize handler
+    const handleResize = () => {
+      if (!container) return;
+      const w = container.clientWidth || 600;
+      camera.aspect = w / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, height);
+    };
+
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      cancelAnimationFrame(animationFrameId);
+      window.removeEventListener('resize', handleResize);
+      renderer.dispose();
+    };
+  }, [selectedNodeId]);
 
   const runSimulation = (mode: 'standard' | 'fallback') => {
     const seq = mode === 'standard' ? STANDARD_FLOW : FALLBACK_FLOW;
@@ -93,11 +230,12 @@ export const ArchitectureView: React.FC = () => {
     <div className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            System Architecture &amp; Request Flow
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            <Box className="w-6 h-6 text-blue-600" />
+            Three.js 3D System Architecture &amp; Request Flow
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Inspect every component, trace the free-tier 429 rate-limit fallback path, and browse the numbered feature registry.
+            Real-time interactive 3D WebGL topology scene rendering component relationships and fallback paths.
           </p>
         </div>
 
@@ -105,20 +243,29 @@ export const ArchitectureView: React.FC = () => {
           <button
             type="button"
             onClick={() => runSimulation('standard')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white whitespace-nowrap shrink-0 transition-colors"
           >
             <Play className="w-3.5 h-3.5" />
-            Simulate 200 OK Flow
+            Simulate 200 OK 3D Trace
           </button>
           <button
             type="button"
             onClick={() => runSimulation('fallback')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 whitespace-nowrap shrink-0 transition-colors"
           >
             <Zap className="w-3.5 h-3.5" />
-            Simulate 429 Fallback
+            Simulate 429 Fallback 3D Trace
           </button>
         </div>
+      </div>
+
+      {/* Three.js 3D WebGL Canvas Viewport */}
+      <div className="border border-slate-800 rounded-xl bg-slate-950 overflow-hidden shadow-xl relative">
+        <div className="absolute top-3 left-4 z-10 flex items-center gap-2">
+          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span className="text-xs font-mono text-slate-300">WebGL 3D Topology Canvas (Active)</span>
+        </div>
+        <div ref={canvasContainerRef} className="w-full h-[360px] cursor-grab active:cursor-grabbing" />
       </div>
 
       {/* Interactive Node Grid + Inspector */}

@@ -10,7 +10,7 @@ import {
 const RunbookRequestSchema = z.object({
   product: z.string().trim().min(1, 'Product name is required').max(80),
   topic: z.string().trim().min(2, 'Topic is required').max(140),
-  environmentScope: z.enum(['all', 'linux', 'windows', 'cloud']).default('all'),
+  environmentScope: z.enum(['all', 'linux', 'windows', 'mac']).default('all'),
   extraContext: z.string().trim().max(1500).optional(),
   provider: z.enum(['gemini', 'openrouter', 'custom']).default('gemini'),
 });
@@ -22,7 +22,7 @@ const AssistantRequestSchema = z.object({
   runbookContext: z.object({
     product: z.string().trim().max(80),
     topic: z.string().trim().max(140),
-    environmentScope: z.enum(['all', 'linux', 'windows', 'cloud']).default('all'),
+    environmentScope: z.enum(['all', 'linux', 'windows', 'mac']).default('all'),
     summary: z.string().trim().max(1500).default(''),
     logDirectories: z.array(z.string().max(260)).max(12).default([]),
   }),

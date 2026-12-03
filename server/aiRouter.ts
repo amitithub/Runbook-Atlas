@@ -538,13 +538,19 @@ CRITICAL RULES:
 4. Provide a clean Mermaid "flowchart TD" diagram illustrating the topic's architecture and troubleshooting flow (no click/javascript directives, keep node labels short and quoted).
 5. Always return valid JSON matching the required schema.`;
 
-  const prompt = `Create a simplified, high-signal operational runbook:
+  const prompt = `Create a comprehensive, high-signal operational runbook:
 - Product: ${req.product}
 - Topic: ${req.topic}
 - Target Environment / OS: ${req.environmentScope}
 ${req.extraContext ? `- Additional User Context: ${req.extraContext}` : ''}
 
-Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}, dependencies [{name, role, required}], features [{name, description}], keyTakeaways [string], limitations [{title, detail, severity: low|medium|high}], commands [{title, syntax, example, explanation, os: all|linux|windows|cloud}], troubleshooting [{symptom, probableCause, steps, verificationCommand}], logDirectories [{path, os: all|linux|windows|cloud, purpose, keyFiles}], helpLinks [{title, url, sourceType: official-doc|help-article|official-video}], mermaidDiagram.`;
+CRITICAL REQUIREMENTS:
+- Provide at least 5 comprehensive Core Features with detailed technical explanations.
+- Provide at least 10 in-depth Key Takeaways covering architectural rules, security checkpoints, performance tuning, and operational best practices.
+- Provide at least 6 to 10 practical CLI commands or API queries with exact syntax, realistic examples, and explanations.
+- Provide detailed Limitations & Operational Gotchas with severity levels and expected behavior status.
+
+Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}, dependencies [{name, role, required}], features [{name, description}] (at least 5 items), keyTakeaways [string] (at least 10 items), limitations [{title, detail, severity}], expectedBehavior {status, summary}, commands [...] (at least 6 items), troubleshooting [...], logDirectories [...], helpLinks [...], mermaidDiagram.`;
 
   const exec = await executeWithFallback({
     provider,
@@ -576,7 +582,7 @@ Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuest
     const item = c as Record<string, unknown>;
     const osVal = String(item.os || req.environmentScope).toLowerCase();
     const os: EnvironmentScope =
-      osVal === 'linux' || osVal === 'windows' || osVal === 'cloud' ? osVal : 'all';
+      osVal === 'linux' || osVal === 'windows' || osVal === 'mac' ? osVal : 'all';
     return {
       id: `${id}_cmd_${idx + 1}`,
       title: String(item.title || `Command ${idx + 1}`).slice(0, 120),
@@ -606,7 +612,7 @@ Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuest
     const item = l as Record<string, unknown>;
     const osVal = String(item.os || req.environmentScope).toLowerCase();
     const os: EnvironmentScope =
-      osVal === 'linux' || osVal === 'windows' || osVal === 'cloud' ? osVal : 'all';
+      osVal === 'linux' || osVal === 'windows' || osVal === 'mac' ? osVal : 'all';
     return {
       id: `${id}_log_${idx + 1}`,
       path: String(item.path || '').slice(0, 260),
@@ -655,6 +661,19 @@ Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuest
       })
     : [];
 
+  const rawExpected = parsed.expectedBehavior as Record<string, unknown> | undefined;
+  const rawStatus = String(rawExpected?.status || 'by-design').toLowerCase();
+  const expectedStatus = (
+    rawStatus === 'known-issue' || rawStatus === 'expected' || rawStatus === 'na' || rawStatus === 'by-design'
+      ? rawStatus
+      : 'by-design'
+  ) as 'by-design' | 'known-issue' | 'expected' | 'na';
+
+  const expectedBehavior = {
+    status: expectedStatus,
+    summary: String(rawExpected?.summary || 'Standard expected platform behavior by design.').slice(0, 400),
+  };
+
   const runbookBase: Runbook = {
     id,
     ownerId: 'guest',
@@ -663,9 +682,10 @@ Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuest
     environmentScope: req.environmentScope,
     summary: String(parsed.summary || 'Summary unavailable.').slice(0, 1200),
     dependencies,
-    features,
-    keyTakeaways,
+    features: features.slice(0, 6),
+    keyTakeaways: keyTakeaways.slice(0, 12),
     limitations,
+    expectedBehavior,
     commands,
     troubleshooting,
     logDirectories,

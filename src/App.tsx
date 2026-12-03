@@ -10,6 +10,7 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
   Sparkles,
   Sun,
   X,
@@ -20,6 +21,7 @@ import type {
   ChatMessage,
   CustomerTemplate,
   EnvironmentScope,
+  KnowledgeEntry,
   ProviderId,
   ProviderStatus,
   Runbook,
@@ -27,30 +29,39 @@ import type {
 import { createBlankRunbook } from './utils/runbookUtils';
 import { fetchProviders, generateRunbookApi } from './services/apiClient';
 import {
+  SEED_KNOWLEDGE,
   createCloudRunbook,
   createCloudTemplate,
+  createCloudKnowledge,
   deleteCloudRunbook,
   deleteCloudTemplate,
+  deleteCloudKnowledge,
   loadLocalChats,
   loadLocalRunbooks,
   loadLocalTemplates,
+  loadLocalKnowledge,
   saveLocalChats,
   saveLocalRunbooks,
   saveLocalTemplates,
+  saveLocalKnowledge,
   subscribeUserRunbooks,
   subscribeUserTemplates,
+  subscribeUserKnowledge,
   updateCloudRunbook,
   updateCloudRunbookChecklist,
   updateCloudTemplate,
+  updateCloudKnowledge,
 } from './services/storageService';
 import { RunbookView } from './components/RunbookView';
 import { RunbookEditorModal } from './components/RunbookEditorModal';
 import { TemplatesStudio } from './components/TemplatesStudio';
+import { KnowledgeStudio } from './components/KnowledgeStudio';
 import { AssistantDrawer } from './components/AssistantDrawer';
-import { ArchitectureView } from './components/ArchitectureView';
 import { ExtensionsHub } from './components/ExtensionsHub';
+import { SettingsModal } from './components/SettingsModal';
+import { ThreeBackgroundCanvas } from './components/ThreeBackgroundCanvas';
 
-type WorkspaceTab = 'runbooks' | 'templates' | 'architecture' | 'extensions';
+type WorkspaceTab = 'runbooks' | 'templates' | 'knowledge' | 'extensions';
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -67,13 +78,50 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
 
-  // Runbooks & Templates CRUD state (F-05, F-07)
+  // Runbooks, Templates & Knowledge CRUD state
   const [runbooks, setRunbooks] = useState<Runbook[]>(() => loadLocalRunbooks());
   const [templates, setTemplates] = useState<CustomerTemplate[]>(() => loadLocalTemplates());
+  const [knowledgeEntries, setKnowledgeEntries] = useState<KnowledgeEntry[]>(() => loadLocalKnowledge());
   const [activeRunbookId, setActiveRunbookId] = useState<string>(() => {
     const initial = loadLocalRunbooks();
     return initial[0]?.id || SEED_RUNBOOKS[0].id;
   });
+
+  const handleCreateKnowledge = async (entry: KnowledgeEntry) => {
+    if (user) {
+      await createCloudKnowledge(user.uid, { ...entry, ownerId: user.uid });
+    } else {
+      setKnowledgeEntries((prev) => {
+        const next = [entry, ...prev];
+        saveLocalKnowledge(next);
+        return next;
+      });
+    }
+  };
+
+  const handleUpdateKnowledge = async (entry: KnowledgeEntry) => {
+    if (user) {
+      await updateCloudKnowledge(user.uid, entry);
+    } else {
+      setKnowledgeEntries((prev) => {
+        const next = prev.map((e) => (e.id === entry.id ? entry : e));
+        saveLocalKnowledge(next);
+        return next;
+      });
+    }
+  };
+
+  const handleDeleteKnowledge = async (id: string) => {
+    if (user) {
+      await deleteCloudKnowledge(user.uid, id);
+    } else {
+      setKnowledgeEntries((prev) => {
+        const next = prev.filter((e) => e.id !== id);
+        saveLocalKnowledge(next);
+        return next;
+      });
+    }
+  };
 
   // Lookup & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -84,7 +132,7 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [bannerError, setBannerError] = useState('');
 
-  // Providers & Assistant Drawer state (F-08, F-09)
+  // Providers & Settings modal state
   const [providers, setProviders] = useState<ProviderStatus[]>([
     {
       id: 'gemini',
@@ -96,6 +144,9 @@ export default function App() {
     },
   ]);
   const [selectedProvider, setSelectedProvider] = useState<ProviderId>('gemini');
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  // Assistant Drawer state (F-08, F-09)
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   const [prefilledPrompt, setPrefilledPrompt] = useState('');
   const [chatsByRunbook, setChatsByRunbook] = useState<Record<string, ChatMessage[]>>(() =>
@@ -153,6 +204,7 @@ export default function App() {
     if (!user) {
       setRunbooks(loadLocalRunbooks());
       setTemplates(loadLocalTemplates());
+      setKnowledgeEntries(loadLocalKnowledge());
       return;
     }
 
@@ -160,7 +212,6 @@ export default function App() {
       user.uid,
       (cloudRunbooks) => {
         if (cloudRunbooks.length === 0) {
-          // Seed cloud workspace with starter enterprise runbooks on first login
           void Promise.all(
             SEED_RUNBOOKS.map((rb) => createCloudRunbook(user.uid, { ...rb, ownerId: user.uid }))
           ).catch(() => {});
@@ -188,9 +239,24 @@ export default function App() {
       (err) => setSyncNotice(`Template sync error: ${err.message}`)
     );
 
+    const unsubKnowledge = subscribeUserKnowledge(
+      user.uid,
+      (cloudKnowledge) => {
+        if (cloudKnowledge.length === 0) {
+          void Promise.all(
+            SEED_KNOWLEDGE.map((k) => createCloudKnowledge(user.uid, { ...k, ownerId: user.uid }))
+          ).catch(() => {});
+        } else {
+          setKnowledgeEntries(cloudKnowledge);
+        }
+      },
+      (err) => setSyncNotice(`Knowledge sync error: ${err.message}`)
+    );
+
     return () => {
       unsubRunbooks();
       unsubTemplates();
+      unsubKnowledge();
     };
   }, [user, authReady]);
 
@@ -203,6 +269,14 @@ export default function App() {
     () => runbooks.find((r) => r.id === activeRunbookId) || runbooks[0] || null,
     [runbooks, activeRunbookId]
   );
+
+  useEffect(() => {
+    if (activeRunbook) {
+      setProductInput(activeRunbook.product);
+      setTopicInput(activeRunbook.topic);
+      setEnvInput(activeRunbook.environmentScope);
+    }
+  }, [activeRunbookId]);
 
   const filteredLibrary = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -386,7 +460,8 @@ export default function App() {
   const activeMessages = activeRunbook ? chatsByRunbook[activeRunbook.id] || [] : [];
 
   return (
-    <div className="min-h-screen flex flex-col bg-white dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col bg-white dark:bg-gradient-to-b dark:from-[#060b1f] dark:via-[#0b132b] dark:to-[#040711] text-slate-900 dark:text-slate-100 relative">
+      <ThreeBackgroundCanvas theme={theme} />
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur flex items-center justify-between gap-8 no-print">
         {/* Zone 1: Brand Wordmark */}
@@ -417,7 +492,7 @@ export default function App() {
             [
               { id: 'runbooks', label: 'Runbooks' },
               { id: 'templates', label: 'Templates' },
-              { id: 'architecture', label: 'Architecture' },
+              { id: 'knowledge', label: 'Knowledge Base' },
               { id: 'extensions', label: 'Extensions' },
             ] as const
           ).map((nav) => (
@@ -436,8 +511,17 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Zone 3: Primary Action */}
-        <div className="shrink-0">
+        {/* Zone 3: Primary Actions */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsSettingsOpen(true)}
+            className="p-2 rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            title="Configure BYOK API Keys"
+            aria-label="Configure BYOK API Keys"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={() => setIsAssistantOpen(true)}
@@ -449,22 +533,31 @@ export default function App() {
         </div>
       </header>
 
+      {/* Mobile nav backdrop */}
+      {mobileNavOpen && (
+        <div
+          role="presentation"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 top-14 z-30 bg-slate-900/60 backdrop-blur-xs lg:hidden"
+        />
+      )}
+
       {/* Main Workspace Frame: 264px Sidebar + Operational Canvas */}
-      <div className="flex-1 flex min-h-0">
+      <div className="flex-1 flex min-h-0 relative">
         {/* Left Sidebar Library */}
         <aside
           className={`${
-            mobileNavOpen ? 'fixed inset-y-14 left-0 z-40 block' : 'hidden'
-          } lg:block lg:static w-[264px] shrink-0 border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F172A] flex flex-col justify-between no-print`}
+            mobileNavOpen ? 'fixed inset-y-14 left-0 z-40 block shadow-2xl' : 'hidden'
+          } lg:block lg:static w-[264px] shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] flex flex-col justify-between no-print`}
         >
-          <div className="p-4 space-y-5 overflow-y-auto max-h-[calc(100vh-3.5rem)] flex flex-col h-full">
+          <div className="p-4 space-y-5 overflow-y-auto max-h-[calc(100vh-3.5rem)] flex flex-col h-full bg-white dark:bg-[#0F172A]">
             {/* Mobile Workspace Switcher */}
             <div className="md:hidden grid grid-cols-2 gap-1.5 pb-3 border-b border-slate-200 dark:border-slate-800">
               {(
                 [
                   { id: 'runbooks', label: 'Runbooks' },
                   { id: 'templates', label: 'Templates' },
-                  { id: 'architecture', label: 'Architecture' },
+                  { id: 'knowledge', label: 'Knowledge Base' },
                   { id: 'extensions', label: 'Extensions' },
                 ] as const
               ).map((nav) => (
@@ -651,7 +744,7 @@ export default function App() {
                         className="w-full px-2.5 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                       >
                         <option value="all">All</option>
-                        <option value="cloud">Cloud</option>
+                        <option value="mac">Mac</option>
                         <option value="linux">Linux</option>
                         <option value="windows">Windows</option>
                       </select>
@@ -690,24 +783,7 @@ export default function App() {
                       ))}
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <label htmlFor="main-provider" className="text-slate-500 dark:text-slate-400">
-                        AI Provider:
-                      </label>
-                      <select
-                        id="main-provider"
-                        value={selectedProvider}
-                        onChange={(e) => setSelectedProvider(e.target.value as ProviderId)}
-                        className="px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
-                      >
-                        {providers.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label}
-                          </option>
-                        ))}
-                      </select>
                     </div>
-                  </div>
 
                   {bannerError && (
                     <div className="p-3 rounded-md border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
@@ -776,12 +852,31 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'architecture' && <ArchitectureView />}
+            {activeTab === 'knowledge' && (
+              <KnowledgeStudio
+                knowledgeEntries={knowledgeEntries}
+                ownerId={user?.uid || 'guest'}
+                onCreateEntry={(entry) => void handleCreateKnowledge(entry)}
+                onUpdateEntry={(entry) => void handleUpdateKnowledge(entry)}
+                onDeleteEntry={(id) => void handleDeleteKnowledge(id)}
+              />
+            )}
 
             {activeTab === 'extensions' && <ExtensionsHub />}
           </div>
         </main>
       </div>
+
+      {/* Settings Modal (BYOK API Keys) */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        selectedProvider={selectedProvider}
+        onSelectProvider={setSelectedProvider}
+        onSaveCustomKey={(prov, _key, _url, _mod) => {
+          setSelectedProvider(prov);
+        }}
+      />
 
       {/* Runbook CRUD Editor Modal */}
       {editingRunbook && (

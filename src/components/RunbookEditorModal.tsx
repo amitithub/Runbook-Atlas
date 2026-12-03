@@ -33,6 +33,13 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
   const [newLinkType, setNewLinkType] = useState<HelpLinkType>('official-doc');
   const [linkError, setLinkError] = useState('');
 
+  const [expectedStatus, setExpectedStatus] = useState<'by-design' | 'known-issue' | 'expected' | 'na'>(
+    runbook.expectedBehavior?.status || 'by-design'
+  );
+  const [expectedSummary, setExpectedSummary] = useState(
+    runbook.expectedBehavior?.summary || ''
+  );
+
   const handleAddLink = () => {
     const check = isTrustedUrl(newLinkUrl);
     if (!check.valid) {
@@ -57,7 +64,8 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
     const cleanedTakeaways = takeawaysText
       .split('\n')
       .map((l) => l.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, 10);
 
     const updated: Runbook = {
       ...runbook,
@@ -66,8 +74,13 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
       environmentScope,
       summary: summary.trim() || runbook.summary,
       dependencies: dependencies.filter((d) => d.name.trim()),
+      features: (runbook.features || []).slice(0, 4),
       keyTakeaways: cleanedTakeaways,
       limitations: limitations.filter((l) => l.title.trim()),
+      expectedBehavior: {
+        status: expectedStatus,
+        summary: expectedSummary.trim() || 'Standard expected platform behavior.',
+      },
       commands: commands.filter((c) => c.title.trim() && (c.syntax.trim() || c.example.trim())),
       logDirectories: logDirectories.filter((l) => l.path.trim()),
       helpLinks: sanitizeHelpLinks(helpLinks),
@@ -138,7 +151,7 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
                 className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
               >
                 <option value="all">All</option>
-                <option value="cloud">Cloud</option>
+                <option value="mac">Mac</option>
                 <option value="linux">Linux</option>
                 <option value="windows">Windows</option>
               </select>
@@ -147,7 +160,7 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Plain-Language Summary
+              Summary
             </label>
             <textarea
               rows={3}
@@ -346,7 +359,7 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
                     className="px-2 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   >
                     <option value="all">All</option>
-                    <option value="cloud">Cloud</option>
+                    <option value="mac">Mac</option>
                     <option value="linux">Linux</option>
                     <option value="windows">Windows</option>
                   </select>

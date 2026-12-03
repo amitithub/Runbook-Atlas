@@ -24,7 +24,7 @@ const MOCK_RUNBOOK_JSON = JSON.stringify({
       syntax: 'sf data query --query "<SOQL>"',
       example: 'sf data query --query "SELECT Id FROM PermissionSet"',
       explanation: 'Lists active permission sets.',
-      os: 'cloud',
+      os: 'mac',
     },
   ],
   troubleshooting: [
@@ -37,7 +37,7 @@ const MOCK_RUNBOOK_JSON = JSON.stringify({
   logDirectories: [
     {
       path: 'Setup -> Event Monitoring',
-      os: 'cloud',
+      os: 'mac',
       purpose: 'Access logs',
       keyFiles: ['EventLogFile'],
     },
@@ -79,7 +79,7 @@ describe('Express API Gateway Integration Tests (F-01, F-02, F-03, F-08, F-15)',
     const res = await request(app).post('/api/runbook').send({
       product: 'Tableau Next',
       topic: 'Workspace Permissions',
-      environmentScope: 'cloud',
+      environmentScope: 'mac',
       provider: 'gemini',
     });
 
@@ -139,7 +139,7 @@ describe('Express API Gateway Integration Tests (F-01, F-02, F-03, F-08, F-15)',
       runbookContext: {
         product: 'Salesforce CRM',
         topic: 'Flow Limits',
-        environmentScope: 'cloud',
+        environmentScope: 'mac',
         summary: 'Flow troubleshooting',
         logDirectories: [],
       },
@@ -156,7 +156,7 @@ describe('Express API Gateway Integration Tests (F-01, F-02, F-03, F-08, F-15)',
     const callGemini = vi.fn().mockResolvedValue({ text: MOCK_RUNBOOK_JSON, groundingLinks: [] });
     const app = createApiApp({ aiDeps: { callGemini, delayMs: async () => {} }, rateLimitMax: 2 });
 
-    const payload = { product: 'Data 360', topic: 'Streams', environmentScope: 'cloud' };
+    const payload = { product: 'Data 360', topic: 'Streams', environmentScope: 'mac' };
     expect((await request(app).post('/api/runbook').send(payload)).status).toBe(200);
     expect((await request(app).post('/api/runbook').send(payload)).status).toBe(200);
     const third = await request(app).post('/api/runbook').send(payload);

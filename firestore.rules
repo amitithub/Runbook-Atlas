@@ -110,6 +110,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidKnowledge(data, entryId, userId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'topicName', 'helpArticleUrl', 'commandsText',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'topicName', 'helpArticleUrl', 'commandsText',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == entryId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.topicName is string && data.topicName.size() >= 1 && data.topicName.size() <= 140
+        && data.helpArticleUrl is string && data.helpArticleUrl.size() <= 400
+        && data.commandsText is string && data.commandsText.size() <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId}/runbooks/{runbookId} {
       allow get: if isOwnerPath(userId) && isValidId(userId) && isValidId(runbookId)
         && existing().ownerId == request.auth.uid;
@@ -173,6 +191,34 @@ service cloud.firestore {
         ]);
 
       allow delete: if isOwnerPath(userId) && isValidId(userId) && isValidId(templateId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/knowledge/{entryId} {
+      allow get: if isOwnerPath(userId) && isValidId(userId) && isValidId(entryId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isOwnerPath(userId) && isValidId(userId);
+
+      allow create: if isOwnerPath(userId)
+        && isValidId(userId) && isValidId(entryId)
+        && isValidKnowledge(incoming(), entryId, userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwnerPath(userId)
+        && isValidId(userId) && isValidId(entryId)
+        && isValidKnowledge(incoming(), entryId, userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'topicName', 'helpArticleUrl', 'commandsText', 'updatedAt'
+        ]);
+
+      allow delete: if isOwnerPath(userId) && isValidId(userId) && isValidId(entryId)
         && existing().ownerId == request.auth.uid;
     }
   }
