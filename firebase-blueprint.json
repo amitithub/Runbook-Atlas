@@ -1,0 +1,100 @@
+{
+  "entities": {
+    "Runbook": {
+      "title": "Runbook",
+      "description": "User-owned operational runbook with commands, troubleshooting checklist, logs, Mind Map, and Mermaid flowchart.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "product": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "environmentScope": { "type": "string", "enum": ["all", "linux", "windows", "cloud"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "dependencies": { "type": "array" },
+        "features": { "type": "array" },
+        "keyTakeaways": { "type": "array" },
+        "limitations": { "type": "array" },
+        "commands": { "type": "array" },
+        "troubleshooting": { "type": "array" },
+        "logDirectories": { "type": "array" },
+        "helpLinks": { "type": "array" },
+        "mindMapBranches": { "type": "array" },
+        "mermaidDiagram": { "type": "string", "maxLength": 4000 },
+        "confidenceScore": { "type": "object" },
+        "needsMoreDetails": { "type": "boolean" },
+        "clarifyingQuestions": { "type": "array" },
+        "providerUsed": { "type": "string", "maxLength": 40 },
+        "modelUsed": { "type": "string", "maxLength": 120 },
+        "usedFallback": { "type": "boolean" },
+        "completedStepIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "product",
+        "topic",
+        "environmentScope",
+        "summary",
+        "dependencies",
+        "features",
+        "keyTakeaways",
+        "limitations",
+        "commands",
+        "troubleshooting",
+        "logDirectories",
+        "helpLinks",
+        "mindMapBranches",
+        "mermaidDiagram",
+        "confidenceScore",
+        "needsMoreDetails",
+        "clarifyingQuestions",
+        "providerUsed",
+        "modelUsed",
+        "usedFallback",
+        "completedStepIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomerTemplate": {
+      "title": "CustomerTemplate",
+      "description": "Reusable Email or Chat customer response template owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "channel": { "type": "string", "enum": ["email", "chat"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "channel",
+        "category",
+        "subject",
+        "body",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/runbooks/{runbookId}": {
+      "schema": { "$ref": "#/entities/Runbook" },
+      "description": "Per-user synced operational runbooks."
+    },
+    "/users/{userId}/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/CustomerTemplate" },
+      "description": "Per-user synced Email and Chat customer response templates."
+    }
+  }
+}

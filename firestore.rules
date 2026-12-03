@@ -1,0 +1,179 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerPath(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidConfidenceScore(score) {
+      return score is map
+        && score.keys().hasAll(['overall', 'clarity', 'grounding', 'completeness', 'rationale'])
+        && score.keys().hasOnly(['overall', 'clarity', 'grounding', 'completeness', 'rationale'])
+        && score.overall is int && score.overall >= 1 && score.overall <= 10
+        && score.clarity is int && score.clarity >= 1 && score.clarity <= 10
+        && score.grounding is int && score.grounding >= 1 && score.grounding <= 10
+        && score.completeness is int && score.completeness >= 1 && score.completeness <= 10
+        && score.rationale is string && score.rationale.size() <= 400;
+    }
+
+    function isValidRunbook(data, runbookId, userId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'product', 'topic', 'environmentScope', 'summary',
+          'dependencies', 'features', 'keyTakeaways', 'limitations', 'commands',
+          'troubleshooting', 'logDirectories', 'helpLinks', 'mindMapBranches',
+          'mermaidDiagram', 'confidenceScore', 'needsMoreDetails', 'clarifyingQuestions',
+          'providerUsed', 'modelUsed', 'usedFallback', 'completedStepIds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'product', 'topic', 'environmentScope', 'summary',
+          'dependencies', 'features', 'keyTakeaways', 'limitations', 'commands',
+          'troubleshooting', 'logDirectories', 'helpLinks', 'mindMapBranches',
+          'mermaidDiagram', 'confidenceScore', 'needsMoreDetails', 'clarifyingQuestions',
+          'providerUsed', 'modelUsed', 'usedFallback', 'completedStepIds',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == runbookId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.product is string && data.product.size() >= 1 && data.product.size() <= 100
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 180
+        && data.environmentScope in ['all', 'linux', 'windows', 'cloud']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 2000
+        && data.dependencies is list && data.dependencies.size() <= 15
+        && data.features is list && data.features.size() <= 15
+        && data.keyTakeaways is list && data.keyTakeaways.size() <= 15
+        && (data.keyTakeaways.size() == 0 || data.keyTakeaways[0] is string)
+        && data.limitations is list && data.limitations.size() <= 15
+        && data.commands is list && data.commands.size() <= 20
+        && data.troubleshooting is list && data.troubleshooting.size() <= 15
+        && data.logDirectories is list && data.logDirectories.size() <= 15
+        && data.helpLinks is list && data.helpLinks.size() <= 15
+        && data.mindMapBranches is list && data.mindMapBranches.size() <= 10
+        && data.mermaidDiagram is string && data.mermaidDiagram.size() <= 4000
+        && isValidConfidenceScore(data.confidenceScore)
+        && data.needsMoreDetails is bool
+        && data.clarifyingQuestions is list && data.clarifyingQuestions.size() <= 8
+        && (data.clarifyingQuestions.size() == 0 || data.clarifyingQuestions[0] is string)
+        && data.providerUsed is string && data.providerUsed.size() <= 40
+        && data.modelUsed is string && data.modelUsed.size() <= 120
+        && data.usedFallback is bool
+        && data.completedStepIds is list && data.completedStepIds.size() <= 100
+        && (data.completedStepIds.size() == 0 || data.completedStepIds[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTemplate(data, templateId, userId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'channel', 'category', 'subject', 'body',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'channel', 'category', 'subject', 'body',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == templateId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.channel in ['email', 'chat']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.subject is string && data.subject.size() <= 200
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/runbooks/{runbookId} {
+      allow get: if isOwnerPath(userId) && isValidId(userId) && isValidId(runbookId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isOwnerPath(userId) && isValidId(userId)
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isOwnerPath(userId)
+        && isValidId(userId) && isValidId(runbookId)
+        && isValidRunbook(incoming(), runbookId, userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwnerPath(userId)
+        && isValidId(userId) && isValidId(runbookId)
+        && isValidRunbook(incoming(), runbookId, userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['completedStepIds', 'updatedAt'])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'product', 'topic', 'environmentScope', 'summary', 'dependencies',
+            'features', 'keyTakeaways', 'limitations', 'commands', 'troubleshooting',
+            'logDirectories', 'helpLinks', 'mindMapBranches', 'mermaidDiagram',
+            'confidenceScore', 'needsMoreDetails', 'clarifyingQuestions',
+            'completedStepIds', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwnerPath(userId) && isValidId(userId) && isValidId(runbookId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/templates/{templateId} {
+      allow get: if isOwnerPath(userId) && isValidId(userId) && isValidId(templateId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isOwnerPath(userId) && isValidId(userId)
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isOwnerPath(userId)
+        && isValidId(userId) && isValidId(templateId)
+        && isValidTemplate(incoming(), templateId, userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwnerPath(userId)
+        && isValidId(userId) && isValidId(templateId)
+        && isValidTemplate(incoming(), templateId, userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'channel', 'category', 'subject', 'body', 'updatedAt'
+        ]);
+
+      allow delete: if isOwnerPath(userId) && isValidId(userId) && isValidId(templateId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

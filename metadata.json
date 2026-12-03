@@ -1,0 +1,6 @@
+{
+  "name": "Runbook Atlas",
+  "description": "Enterprise technical reference, troubleshooting checklist, Mind Map & Mermaid diagram studio, customer response templates, and multi-provider AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,831 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  Cloud,
+  CloudOff,
+  LogIn,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Moon,
+  Plus,
+  Search,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-react';
+import { auth, signInWithGoogle, signOutUser } from './firebase';
+import { SEED_RUNBOOKS, SEED_TEMPLATES, TOPIC_PRESETS } from './data/seedData';
+import type {
+  ChatMessage,
+  CustomerTemplate,
+  EnvironmentScope,
+  ProviderId,
+  ProviderStatus,
+  Runbook,
+} from './types';
+import { createBlankRunbook } from './utils/runbookUtils';
+import { fetchProviders, generateRunbookApi } from './services/apiClient';
+import {
+  createCloudRunbook,
+  createCloudTemplate,
+  deleteCloudRunbook,
+  deleteCloudTemplate,
+  loadLocalChats,
+  loadLocalRunbooks,
+  loadLocalTemplates,
+  saveLocalChats,
+  saveLocalRunbooks,
+  saveLocalTemplates,
+  subscribeUserRunbooks,
+  subscribeUserTemplates,
+  updateCloudRunbook,
+  updateCloudRunbookChecklist,
+  updateCloudTemplate,
+} from './services/storageService';
+import { RunbookView } from './components/RunbookView';
+import { RunbookEditorModal } from './components/RunbookEditorModal';
+import { TemplatesStudio } from './components/TemplatesStudio';
+import { AssistantDrawer } from './components/AssistantDrawer';
+import { ArchitectureView } from './components/ArchitectureView';
+import { ExtensionsHub } from './components/ExtensionsHub';
+
+type WorkspaceTab = 'runbooks' | 'templates' | 'architecture' | 'extensions';
+
+export default function App() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
+      return 'dark';
+    }
+    return 'light';
+  });
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('runbooks');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // Auth & Sync state (F-11)
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [syncNotice, setSyncNotice] = useState('');
+
+  // Runbooks & Templates CRUD state (F-05, F-07)
+  const [runbooks, setRunbooks] = useState<Runbook[]>(() => loadLocalRunbooks());
+  const [templates, setTemplates] = useState<CustomerTemplate[]>(() => loadLocalTemplates());
+  const [activeRunbookId, setActiveRunbookId] = useState<string>(() => {
+    const initial = loadLocalRunbooks();
+    return initial[0]?.id || SEED_RUNBOOKS[0].id;
+  });
+
+  // Lookup & Filter state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [productInput, setProductInput] = useState('Tableau Next');
+  const [topicInput, setTopicInput] = useState('');
+  const [envInput, setEnvInput] = useState<EnvironmentScope>('all');
+  const [osFilter, setOsFilter] = useState<EnvironmentScope>('all');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [bannerError, setBannerError] = useState('');
+
+  // Providers & Assistant Drawer state (F-08, F-09)
+  const [providers, setProviders] = useState<ProviderStatus[]>([
+    {
+      id: 'gemini',
+      label: 'Gemini Free Tier (Default)',
+      configured: true,
+      primaryModel: 'gemini-4-hydrogen',
+      fallbackModel: 'gemini-3.1-flash-lite',
+      description: 'Default free-tier Gemini with automatic 429 fallback.',
+    },
+  ]);
+  const [selectedProvider, setSelectedProvider] = useState<ProviderId>('gemini');
+  const [isAssistantOpen, setIsAssistantOpen] = useState(false);
+  const [prefilledPrompt, setPrefilledPrompt] = useState('');
+  const [chatsByRunbook, setChatsByRunbook] = useState<Record<string, ChatMessage[]>>(() =>
+    loadLocalChats()
+  );
+
+  // Runbook CRUD editor modal state
+  const [editingRunbook, setEditingRunbook] = useState<{ runbook: Runbook; isNew: boolean } | null>(
+    null
+  );
+
+  // Apply Light/Dark theme cleanly on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem('runbook_atlas_theme', theme);
+    } catch {
+      // Ignore private mode
+    }
+  }, [theme]);
+
+  // Read optional ?q= query from Browser Extension / Bookmarklet
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get('q')?.trim();
+    if (q) {
+      setTopicInput(q);
+    }
+  }, []);
+
+  // Load configured server providers
+  useEffect(() => {
+    void fetchProviders().then((list) => {
+      if (list.length > 0) setProviders(list);
+    });
+  }, []);
+
+  // Listen to Firebase Auth changes
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
+
+  // Subscribe to Firestore when signed in; otherwise persist locally
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setRunbooks(loadLocalRunbooks());
+      setTemplates(loadLocalTemplates());
+      return;
+    }
+
+    const unsubRunbooks = subscribeUserRunbooks(
+      user.uid,
+      (cloudRunbooks) => {
+        if (cloudRunbooks.length === 0) {
+          // Seed cloud workspace with starter enterprise runbooks on first login
+          void Promise.all(
+            SEED_RUNBOOKS.map((rb) => createCloudRunbook(user.uid, { ...rb, ownerId: user.uid }))
+          ).catch(() => {});
+        } else {
+          setRunbooks(cloudRunbooks);
+          setActiveRunbookId((curr) =>
+            cloudRunbooks.some((r) => r.id === curr) ? curr : cloudRunbooks[0].id
+          );
+        }
+      },
+      (err) => setSyncNotice(`Cloud sync error: ${err.message}`)
+    );
+
+    const unsubTemplates = subscribeUserTemplates(
+      user.uid,
+      (cloudTemplates) => {
+        if (cloudTemplates.length === 0) {
+          void Promise.all(
+            SEED_TEMPLATES.map((t) => createCloudTemplate(user.uid, { ...t, ownerId: user.uid }))
+          ).catch(() => {});
+        } else {
+          setTemplates(cloudTemplates);
+        }
+      },
+      (err) => setSyncNotice(`Template sync error: ${err.message}`)
+    );
+
+    return () => {
+      unsubRunbooks();
+      unsubTemplates();
+    };
+  }, [user, authReady]);
+
+  // Persist local chats
+  useEffect(() => {
+    saveLocalChats(chatsByRunbook);
+  }, [chatsByRunbook]);
+
+  const activeRunbook = useMemo(
+    () => runbooks.find((r) => r.id === activeRunbookId) || runbooks[0] || null,
+    [runbooks, activeRunbookId]
+  );
+
+  const filteredLibrary = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return runbooks;
+    return runbooks.filter(
+      (r) =>
+        r.product.toLowerCase().includes(q) ||
+        r.topic.toLowerCase().includes(q) ||
+        r.summary.toLowerCase().includes(q)
+    );
+  }, [runbooks, searchQuery]);
+
+  // --- Runbook CRUD Handlers (F-05) ---
+  const persistNewRunbook = useCallback(
+    async (rb: Runbook) => {
+      if (user) {
+        await createCloudRunbook(user.uid, { ...rb, ownerId: user.uid });
+      } else {
+        setRunbooks((prev) => {
+          const next = [rb, ...prev];
+          saveLocalRunbooks(next);
+          return next;
+        });
+      }
+      setActiveRunbookId(rb.id);
+      setActiveTab('runbooks');
+      setOsFilter('all');
+    },
+    [user]
+  );
+
+  const persistUpdatedRunbook = useCallback(
+    async (updated: Runbook) => {
+      if (user) {
+        await updateCloudRunbook(user.uid, updated);
+      } else {
+        setRunbooks((prev) => {
+          const next = prev.map((r) => (r.id === updated.id ? updated : r));
+          saveLocalRunbooks(next);
+          return next;
+        });
+      }
+    },
+    [user]
+  );
+
+  const persistDeleteRunbook = useCallback(
+    async (id: string) => {
+      if (user) {
+        await deleteCloudRunbook(user.uid, id);
+      } else {
+        setRunbooks((prev) => {
+          const next = prev.filter((r) => r.id !== id);
+          const safeNext = next.length > 0 ? next : SEED_RUNBOOKS;
+          saveLocalRunbooks(safeNext);
+          setActiveRunbookId(safeNext[0].id);
+          return safeNext;
+        });
+      }
+    },
+    [user]
+  );
+
+  // --- AI Runbook Generation Handler (F-01, F-02, F-08) ---
+  const handleGenerateRunbook = async (e?: React.FormEvent, extraContext?: string) => {
+    e?.preventDefault();
+    const product = productInput.trim();
+    const topic = topicInput.trim();
+    if (!product || !topic || isGenerating) {
+      setBannerError('Please enter both a Product name and a Topic to generate a runbook.');
+      return;
+    }
+
+    setBannerError('');
+    setIsGenerating(true);
+    setActiveTab('runbooks');
+
+    try {
+      const generated = await generateRunbookApi({
+        product,
+        topic,
+        environmentScope: envInput,
+        extraContext,
+        provider: selectedProvider,
+      });
+      await persistNewRunbook({
+        ...generated,
+        ownerId: user?.uid || 'guest',
+      });
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Unable to generate runbook.');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  // --- Checklist Handlers (F-10) ---
+  const handleToggleChecklistStep = async (stepId: string) => {
+    if (!activeRunbook) return;
+    const exists = activeRunbook.completedStepIds.includes(stepId);
+    const nextSteps = exists
+      ? activeRunbook.completedStepIds.filter((s) => s !== stepId)
+      : [...activeRunbook.completedStepIds, stepId];
+
+    if (user) {
+      await updateCloudRunbookChecklist(user.uid, activeRunbook.id, nextSteps);
+    } else {
+      const updated = { ...activeRunbook, completedStepIds: nextSteps, updatedAt: new Date().toISOString() };
+      setRunbooks((prev) => {
+        const next = prev.map((r) => (r.id === updated.id ? updated : r));
+        saveLocalRunbooks(next);
+        return next;
+      });
+    }
+  };
+
+  const handleResetChecklist = async () => {
+    if (!activeRunbook) return;
+    if (user) {
+      await updateCloudRunbookChecklist(user.uid, activeRunbook.id, []);
+    } else {
+      const updated = { ...activeRunbook, completedStepIds: [], updatedAt: new Date().toISOString() };
+      setRunbooks((prev) => {
+        const next = prev.map((r) => (r.id === updated.id ? updated : r));
+        saveLocalRunbooks(next);
+        return next;
+      });
+    }
+  };
+
+  // --- Template CRUD Handlers (F-07) ---
+  const handleCreateTemplate = async (tpl: CustomerTemplate) => {
+    if (user) {
+      await createCloudTemplate(user.uid, { ...tpl, ownerId: user.uid });
+    } else {
+      setTemplates((prev) => {
+        const next = [tpl, ...prev];
+        saveLocalTemplates(next);
+        return next;
+      });
+    }
+  };
+
+  const handleUpdateTemplate = async (tpl: CustomerTemplate) => {
+    if (user) {
+      await updateCloudTemplate(user.uid, tpl);
+    } else {
+      setTemplates((prev) => {
+        const next = prev.map((t) => (t.id === tpl.id ? tpl : t));
+        saveLocalTemplates(next);
+        return next;
+      });
+    }
+  };
+
+  const handleDeleteTemplate = async (id: string) => {
+    if (user) {
+      await deleteCloudTemplate(user.uid, id);
+    } else {
+      setTemplates((prev) => {
+        const next = prev.filter((t) => t.id !== id);
+        saveLocalTemplates(next);
+        return next;
+      });
+    }
+  };
+
+  const handleAuthToggle = async () => {
+    setSyncNotice('');
+    try {
+      if (user) {
+        await signOutUser();
+      } else {
+        await signInWithGoogle();
+      }
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : 'Sign-in could not be completed.');
+    }
+  };
+
+  const activeMessages = activeRunbook ? chatsByRunbook[activeRunbook.id] || [] : [];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-white dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur flex items-center justify-between gap-8 no-print">
+        {/* Zone 1: Brand Wordmark */}
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen((o) => !o)}
+            className="lg:hidden p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Toggle library sidebar"
+          >
+            {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('runbooks');
+            }}
+            className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
+          >
+            Runbook Atlas
+          </a>
+        </div>
+
+        {/* Zone 2: Concise Single-Line Nav Links */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
+          {(
+            [
+              { id: 'runbooks', label: 'Runbooks' },
+              { id: 'templates', label: 'Templates' },
+              { id: 'architecture', label: 'Architecture' },
+              { id: 'extensions', label: 'Extensions' },
+            ] as const
+          ).map((nav) => (
+            <button
+              key={nav.id}
+              type="button"
+              onClick={() => setActiveTab(nav.id)}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === nav.id
+                  ? 'border-blue-700 dark:border-blue-400 text-slate-900 dark:text-slate-100'
+                  : 'border-transparent hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              {nav.label}
+            </button>
+          ))}
+        </nav>
+
+        {/* Zone 3: Primary Action */}
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsAssistantOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            Ask Assistant
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace Frame: 264px Sidebar + Operational Canvas */}
+      <div className="flex-1 flex min-h-0">
+        {/* Left Sidebar Library */}
+        <aside
+          className={`${
+            mobileNavOpen ? 'fixed inset-y-14 left-0 z-40 block' : 'hidden'
+          } lg:block lg:static w-[264px] shrink-0 border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F172A] flex flex-col justify-between no-print`}
+        >
+          <div className="p-4 space-y-5 overflow-y-auto max-h-[calc(100vh-3.5rem)] flex flex-col h-full">
+            {/* Mobile Workspace Switcher */}
+            <div className="md:hidden grid grid-cols-2 gap-1.5 pb-3 border-b border-slate-200 dark:border-slate-800">
+              {(
+                [
+                  { id: 'runbooks', label: 'Runbooks' },
+                  { id: 'templates', label: 'Templates' },
+                  { id: 'architecture', label: 'Architecture' },
+                  { id: 'extensions', label: 'Extensions' },
+                ] as const
+              ).map((nav) => (
+                <button
+                  key={nav.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(nav.id);
+                    setMobileNavOpen(false);
+                  }}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded text-center ${
+                    activeTab === nav.id
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  {nav.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Library Search & Manual Create */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Runbook Library
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blank = createBlankRunbook(user?.uid || 'guest');
+                    setEditingRunbook({ runbook: blank, isNew: true });
+                    setMobileNavOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Manual
+                </button>
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter saved topics..."
+                  className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            {/* Saved Runbooks List */}
+            <div className="flex-1 space-y-1 overflow-y-auto">
+              {filteredLibrary.map((rb) => {
+                const isActive = activeTab === 'runbooks' && activeRunbook?.id === rb.id;
+                return (
+                  <button
+                    key={rb.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveRunbookId(rb.id);
+                      setActiveTab('runbooks');
+                      setMobileNavOpen(false);
+                    }}
+                    className={`w-full text-left px-3 py-2.5 rounded-md transition-colors space-y-0.5 ${
+                      isActive
+                        ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100 border border-blue-200 dark:border-blue-900'
+                        : 'hover:bg-slate-200/60 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-300 border border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold truncate">{rb.product}</span>
+                      <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                        {rb.confidenceScore.overall}/10
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
+                      {rb.topic}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Sync Account & Theme Controls */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  {user ? (
+                    <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  ) : (
+                    <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {user ? user.email || 'Synced' : 'Local browser only'}
+                  </span>
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAuthToggle}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  {user ? <LogOut className="w-3.5 h-3.5" /> : <LogIn className="w-3.5 h-3.5" />}
+                  {user ? 'Sign Out' : 'Sign In to Sync'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                  className="p-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+                  aria-label="Toggle light and dark theme"
+                >
+                  {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              {syncNotice && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-400 break-words">
+                  {syncNotice}
+                </p>
+              )}
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Viewport */}
+        <main className="flex-1 min-w-0 overflow-y-auto">
+          <div className="max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-8">
+            {activeTab === 'runbooks' && (
+              <>
+                {/* Structured Product + Topic Generator Bar (F-01, F-04, F-08) */}
+                <section className="border border-slate-200 dark:border-slate-800 rounded-lg p-5 bg-slate-50/60 dark:bg-slate-900/50 space-y-4 no-print">
+                  <form
+                    onSubmit={(e) => void handleGenerateRunbook(e)}
+                    className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                  >
+                    <div className="md:col-span-3">
+                      <label
+                        htmlFor="product-input"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Product / Platform
+                      </label>
+                      <input
+                        id="product-input"
+                        type="text"
+                        required
+                        value={productInput}
+                        onChange={(e) => setProductInput(e.target.value)}
+                        placeholder="Tableau Next, Data 360, Linux..."
+                        className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div className="md:col-span-4">
+                      <label
+                        htmlFor="topic-input"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Topic or Issue to Simplify
+                      </label>
+                      <input
+                        id="topic-input"
+                        type="text"
+                        required
+                        value={topicInput}
+                        onChange={(e) => setTopicInput(e.target.value)}
+                        placeholder="e.g., TSM backup, DMO mapping, Flow limits..."
+                        className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label
+                        htmlFor="env-input"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Environment
+                      </label>
+                      <select
+                        id="env-input"
+                        value={envInput}
+                        onChange={(e) => setEnvInput(e.target.value as EnvironmentScope)}
+                        className="w-full px-2.5 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      >
+                        <option value="all">All</option>
+                        <option value="cloud">Cloud</option>
+                        <option value="linux">Linux</option>
+                        <option value="windows">Windows</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-3 flex gap-2">
+                      <button
+                        type="submit"
+                        disabled={isGenerating}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium rounded-md bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        {isGenerating ? 'Generating...' : 'Generate Guide'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Enterprise Quick-Pick Presets & Provider Selection */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200/80 dark:border-slate-800 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-slate-600 dark:text-slate-400">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        Quick Topics:
+                      </span>
+                      {TOPIC_PRESETS.map((preset) => (
+                        <button
+                          key={`${preset.product}-${preset.topic}`}
+                          type="button"
+                          onClick={() => {
+                            setProductInput(preset.product);
+                            setTopicInput(preset.topic);
+                            setEnvInput(preset.os);
+                          }}
+                          className="hover:text-blue-700 dark:hover:text-blue-400 underline-offset-2 hover:underline whitespace-nowrap"
+                        >
+                          {preset.product}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="main-provider" className="text-slate-500 dark:text-slate-400">
+                        AI Provider:
+                      </label>
+                      <select
+                        id="main-provider"
+                        value={selectedProvider}
+                        onChange={(e) => setSelectedProvider(e.target.value as ProviderId)}
+                        className="px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                      >
+                        {providers.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {bannerError && (
+                    <div className="p-3 rounded-md border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                      {bannerError}
+                    </div>
+                  )}
+                </section>
+
+                {/* Skeleton Loader or Active Runbook */}
+                {isGenerating ? (
+                  <div className="space-y-6 animate-pulse">
+                    <div className="h-8 w-2/3 bg-slate-200 dark:bg-slate-800 rounded" />
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                      <div className="lg:col-span-5 h-20 bg-slate-200 dark:bg-slate-800 rounded-md" />
+                      <div className="lg:col-span-7 h-20 bg-slate-200 dark:bg-slate-800 rounded-md" />
+                    </div>
+                    <div className="h-44 bg-slate-200 dark:bg-slate-800 rounded-lg" />
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      <div className="h-52 bg-slate-200 dark:bg-slate-800 rounded-lg" />
+                      <div className="h-52 bg-slate-200 dark:bg-slate-800 rounded-lg" />
+                    </div>
+                  </div>
+                ) : activeRunbook ? (
+                  <RunbookView
+                    runbook={activeRunbook}
+                    theme={theme}
+                    osFilter={osFilter}
+                    onOsFilterChange={setOsFilter}
+                    onToggleStep={(stepId) => void handleToggleChecklistStep(stepId)}
+                    onResetChecklist={() => void handleResetChecklist()}
+                    onEdit={() => setEditingRunbook({ runbook: activeRunbook, isNew: false })}
+                    onDelete={() => void persistDeleteRunbook(activeRunbook.id)}
+                    onAskAboutStep={(prompt) => {
+                      setPrefilledPrompt(prompt);
+                      setIsAssistantOpen(true);
+                    }}
+                    onRefineWithDetails={(extraContext) => {
+                      setProductInput(activeRunbook.product);
+                      setTopicInput(activeRunbook.topic);
+                      setEnvInput(activeRunbook.environmentScope);
+                      void handleGenerateRunbook(undefined, extraContext);
+                    }}
+                    onOpenQuickTemplate={() => setActiveTab('templates')}
+                  />
+                ) : (
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-10 text-center space-y-3">
+                    <p className="text-base font-medium text-slate-900 dark:text-slate-100">
+                      No runbook selected
+                    </p>
+                    <p className="text-sm text-slate-600 dark:text-slate-400">
+                      Enter a Product and Topic above or create a manual guide to begin.
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+
+            {activeTab === 'templates' && (
+              <TemplatesStudio
+                templates={templates}
+                activeRunbook={activeRunbook}
+                ownerId={user?.uid || 'guest'}
+                onCreateTemplate={(tpl) => void handleCreateTemplate(tpl)}
+                onUpdateTemplate={(tpl) => void handleUpdateTemplate(tpl)}
+                onDeleteTemplate={(id) => void handleDeleteTemplate(id)}
+              />
+            )}
+
+            {activeTab === 'architecture' && <ArchitectureView />}
+
+            {activeTab === 'extensions' && <ExtensionsHub />}
+          </div>
+        </main>
+      </div>
+
+      {/* Runbook CRUD Editor Modal */}
+      {editingRunbook && (
+        <RunbookEditorModal
+          runbook={editingRunbook.runbook}
+          isNew={editingRunbook.isNew}
+          onClose={() => setEditingRunbook(null)}
+          onSave={(saved) => {
+            if (editingRunbook.isNew) {
+              void persistNewRunbook(saved);
+            } else {
+              void persistUpdatedRunbook(saved);
+            }
+            setEditingRunbook(null);
+          }}
+        />
+      )}
+
+      {/* Slide-Over AI Troubleshooting & Log Diagnosis Drawer */}
+      {activeRunbook && (
+        <AssistantDrawer
+          isOpen={isAssistantOpen}
+          onClose={() => setIsAssistantOpen(false)}
+          runbook={activeRunbook}
+          messages={activeMessages}
+          onAppendMessages={(newMsgs) =>
+            setChatsByRunbook((prev) => ({
+              ...prev,
+              [activeRunbook.id]: [...(prev[activeRunbook.id] || []), ...newMsgs],
+            }))
+          }
+          onClearHistory={() =>
+            setChatsByRunbook((prev) => ({
+              ...prev,
+              [activeRunbook.id]: [],
+            }))
+          }
+          providers={providers}
+          selectedProvider={selectedProvider}
+          onSelectProvider={setSelectedProvider}
+          prefilledPrompt={prefilledPrompt}
+          onConsumePrefilledPrompt={() => setPrefilledPrompt('')}
+        />
+      )}
+    </div>
+  );
+}
