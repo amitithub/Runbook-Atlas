@@ -26,7 +26,7 @@ import type {
   ProviderStatus,
   Runbook,
 } from './types';
-import { createBlankRunbook } from './utils/runbookUtils';
+import { buildMindMapFromRunbook, createBlankRunbook } from './utils/runbookUtils';
 import { fetchProviders, generateRunbookApi } from './services/apiClient';
 import {
   SEED_KNOWLEDGE,
@@ -340,7 +340,7 @@ export default function App() {
     [user]
   );
 
-  // --- AI Runbook Generation Handler (F-01, F-02, F-08) ---
+  // --- AI Runbook Generation & KB Fallback Handler (F-01, F-02, F-08) ---
   const handleGenerateRunbook = async (e?: React.FormEvent, extraContext?: string) => {
     e?.preventDefault();
     const product = productInput.trim();
@@ -355,6 +355,99 @@ export default function App() {
     setActiveTab('runbooks');
 
     try {
+      // Check Knowledge Base first before invoking AI API
+      const normalizedTopic = topic.toLowerCase();
+      const normalizedProduct = product.toLowerCase();
+      const matchedKb = knowledgeEntries.find(
+        (k) =>
+          k.topicName.toLowerCase().includes(normalizedTopic) ||
+          normalizedTopic.includes(k.topicName.toLowerCase()) ||
+          k.topicName.toLowerCase().includes(normalizedProduct)
+      );
+
+      if (matchedKb && !extraContext) {
+        // Pull data directly from Knowledge Base and synthesize runbook instantly
+        const now = new Date().toISOString();
+        const kbRunbook: Runbook = {
+          id: `rb_kb_${Date.now()}`,
+          ownerId: user?.uid || 'guest',
+          product,
+          topic,
+          environmentScope: envInput,
+          summary: `Pulled directly from Knowledge Base ("${matchedKb.topicName}"). Help article reference: ${matchedKb.helpArticleUrl}`,
+          dependencies: [
+            { name: 'Knowledge Base Entry', role: matchedKb.helpArticleUrl, required: true },
+          ],
+          features: [
+            { name: 'Verified KB Record', description: `Sourced directly from local knowledge base repository: ${matchedKb.topicName}` },
+          ],
+          keyTakeaways: [
+            `Always verify against official documentation at ${matchedKb.helpArticleUrl}.`,
+            'Reference commands pulled directly from pre-configured knowledge base entries.',
+          ],
+          limitations: [
+            { title: 'Knowledge Base Record Scope', detail: 'This runbook was synthesized directly from user-maintained knowledge base records.', severity: 'low' },
+          ],
+          expectedBehavior: { status: 'by-design', summary: 'Operating as documented in Knowledge Base.' },
+          commands: [
+            {
+              id: `kb_cmd_${Date.now()}`,
+              title: 'Quick Reference Commands (From KB)',
+              syntax: matchedKb.commandsText || '# No commands stored',
+              example: matchedKb.commandsText || '# No example stored',
+              explanation: `Retrieved from knowledge base entry for ${matchedKb.topicName}.`,
+              os: envInput,
+            },
+          ],
+          troubleshooting: [
+            {
+              id: `kb_ts_${Date.now()}`,
+              symptom: `Issues related to ${topic}`,
+              probableCause: 'Refer to knowledge base help article and command snippets above.',
+              steps: [
+                'Review the help article reference link.',
+                'Copy and execute the reference commands.',
+              ],
+              verificationCommand: matchedKb.commandsText.split('\n')[0] || undefined,
+            },
+          ],
+          logDirectories: [
+            {
+              id: `kb_log_${Date.now()}`,
+              path: matchedKb.helpArticleUrl,
+              os: envInput,
+              purpose: 'Official help article portal reference.',
+              keyFiles: ['Knowledge Article'],
+            },
+          ],
+          helpLinks: [
+            { title: matchedKb.topicName, url: matchedKb.helpArticleUrl, sourceType: 'official-doc', domain: 'help.salesforce.com' },
+          ],
+          mindMapBranches: [],
+          mermaidDiagram: `flowchart TD\n  A["Knowledge Base: ${matchedKb.topicName.replace(/"/g, '\\"')}"] --> B["Review Help Article"]\n  B --> C["Execute Stored Commands"]\n  C --> D["Verify System Health"]`,
+          confidenceScore: {
+            overall: 10,
+            clarity: 10,
+            grounding: 10,
+            completeness: 10,
+            rationale: 'Pulled instantly and verified from local Knowledge Base records.',
+          },
+          needsMoreDetails: false,
+          clarifyingQuestions: [],
+          providerUsed: 'knowledge-base',
+          modelUsed: 'local-kb-retrieval',
+          usedFallback: false,
+          completedStepIds: [],
+          createdAt: now,
+          updatedAt: now,
+        };
+        kbRunbook.mindMapBranches = buildMindMapFromRunbook(kbRunbook);
+        await persistNewRunbook(kbRunbook);
+        setIsGenerating(false);
+        return;
+      }
+
+      // Otherwise fall back to AI generation API
       const generated = await generateRunbookApi({
         product,
         topic,

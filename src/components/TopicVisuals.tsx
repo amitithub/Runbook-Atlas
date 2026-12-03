@@ -124,7 +124,7 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
         </div>
       </div>
 
-      <div className="border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50/70 dark:bg-slate-950/60 p-4 overflow-x-auto min-h-[220px] flex items-center justify-center">
+      <div className="border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50/70 dark:bg-slate-950/60 p-4 overflow-auto max-h-[380px] flex items-center justify-center">
         {renderError ? (
           <div className="text-sm text-amber-700 dark:text-amber-400 space-y-2 max-w-xl">
             <p className="font-medium">Flowchart syntax fallback active</p>
@@ -137,7 +137,7 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
             src={svgPreviewUrl}
             alt={`Flowchart diagram for ${runbook.product}: ${runbook.topic}`}
             referrerPolicy="no-referrer"
-            className="max-w-full h-auto"
+            className="max-w-full max-h-[320px] object-contain h-auto"
           />
         ) : (
           <p className="text-sm text-slate-500 dark:text-slate-400">Rendering flowchart diagram...</p>
