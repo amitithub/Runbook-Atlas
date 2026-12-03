@@ -10,6 +10,64 @@ import {
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const BYOK_STORAGE_KEY = 'runbook_atlas_byok_v1';
 const BYOK_SESSION_KEY = 'runbook_atlas_byok_session_v1';
+const MODEL_PREF_STORAGE_KEY = 'runbook_atlas_selected_model_v1';
+
+export const PROVIDER_MODEL_PRESETS: Record<ProviderId, Array<{ id: string; label: string }>> = {
+  gemini: [
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recommended)' },
+    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+    { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite' },
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+  ],
+  openrouter: [
+    { id: 'openrouter/free', label: 'OpenRouter Free Auto-Router' },
+    { id: 'google/gemma-3-27b-it', label: 'Google Gemma 3 27B IT' },
+    { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B Instruct (Free)' },
+    { id: 'deepseek/deepseek-chat-v3-0324:free', label: 'DeepSeek V3 (Free)' },
+    { id: 'openai/gpt-4o-mini', label: 'OpenAI GPT-4o Mini' },
+  ],
+  custom: [],
+};
+
+export function getDefaultModelForProvider(provider: ProviderId): string {
+  return PROVIDER_MODEL_PRESETS[provider][0]?.id || '';
+}
+
+export function loadSelectedModelPref(provider: ProviderId): string {
+  try {
+    const byok = loadSessionByokConfig();
+    if (byok && byok.provider === provider && byok.model) {
+      return byok.model;
+    }
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(`${MODEL_PREF_STORAGE_KEY}_${provider}`);
+      if (saved?.trim()) return saved.trim();
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+  return getDefaultModelForProvider(provider);
+}
+
+export function saveSelectedModelPref(provider: ProviderId, model: string): void {
+  try {
+    const trimmed = model.trim();
+    if (typeof localStorage !== 'undefined') {
+      if (trimmed) {
+        localStorage.setItem(`${MODEL_PREF_STORAGE_KEY}_${provider}`, trimmed);
+      } else {
+        localStorage.removeItem(`${MODEL_PREF_STORAGE_KEY}_${provider}`);
+      }
+    }
+    const byok = loadSessionByokConfig();
+    if (byok && byok.provider === provider) {
+      saveSessionByokConfig({ ...byok, model: trimmed || undefined });
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+}
 
 export interface SessionByokConfig {
   provider: ProviderId;
@@ -114,19 +172,17 @@ function safeParseJson<T>(raw: string): T {
 
 async function callDirectByok(params: {
   byok: SessionByokConfig;
+  modelOverride?: string;
   systemInstruction: string;
   prompt: string;
 }): Promise<{ text: string; modelUsed: string; usedFallback: boolean }> {
-  const { byok, systemInstruction, prompt } = params;
+  const { byok, modelOverride, systemInstruction, prompt } = params;
+  const preferredModel = modelOverride?.trim() || byok.model?.trim();
 
   if (byok.provider === 'gemini') {
-    const candidates = Array.from(
-      new Set([
-        byok.model || 'gemini-4-hydrogen',
-        'gemini-3.1-flash-lite',
-        'gemini-2.5-flash',
-      ])
-    );
+    const candidates = preferredModel
+      ? [preferredModel]
+      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite'];
 
     const invokeGeminiRest = async (model: string): Promise<string> => {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(byok.apiKey)}`;
@@ -141,7 +197,15 @@ async function callDirectByok(params: {
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        const err = new Error(`Gemini API error (${res.status}): ${errText.slice(0, 180)}`) as Error & { status?: number };
+        const hint =
+          res.status === 402
+            ? ' — try selecting a free-tier model (e.g., gemini-2.5-flash) in the Model selector or check AI Studio billing.'
+            : res.status === 404
+            ? ' — try selecting a different model in the Model selector.'
+            : '';
+        const err = new Error(
+          `Gemini API error (${res.status}) on "${model}": ${errText.slice(0, 180)}${hint}`
+        ) as Error & { status?: number };
         err.status = res.status;
         throw err;
       }
@@ -162,7 +226,7 @@ async function callDirectByok(params: {
       } catch (err) {
         lastErr = err;
         const status = (err as { status?: number })?.status;
-        if (status !== 429 && status !== 503 && status !== 404 && status !== 400) {
+        if (status !== 429 && status !== 503 && status !== 404) {
           throw err;
         }
       }
@@ -180,8 +244,8 @@ async function callDirectByok(params: {
   }
 
   const model =
-    byok.model ||
-    (byok.provider === 'openrouter' ? 'google/gemma-3-27b-it:free' : '');
+    preferredModel ||
+    (byok.provider === 'openrouter' ? 'openrouter/free' : '');
   if (!model) {
     throw new Error('Model name is required for the selected BYOK provider.');
   }
@@ -205,7 +269,11 @@ async function callDirectByok(params: {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Provider API error (${res.status}): ${errText.slice(0, 180)}`);
+    const hint =
+      res.status === 404 || res.status === 402
+        ? ' — select another model slug in the Model selector (e.g., openrouter/free or google/gemma-3-27b-it).'
+        : '';
+    throw new Error(`Provider API error (${res.status}) on "${model}": ${errText.slice(0, 180)}${hint}`);
   }
 
   const data = (await res.json()) as {
@@ -406,6 +474,7 @@ export async function generateRunbookApi(params: {
   environmentScope: EnvironmentScope;
   extraContext?: string;
   provider: ProviderId;
+  model?: string;
 }): Promise<Runbook> {
   try {
     const res = await fetch(`${API_BASE}/api/runbook`, {
@@ -432,7 +501,12 @@ export async function generateRunbookApi(params: {
     const systemInstruction = `You are a Principal Enterprise Support & SRE Technical Writer. Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}, dependencies [{name, role, required}], features [{name, description}], keyTakeaways [string], limitations [{title, detail, severity}], expectedBehavior {status, summary}, commands [{title, syntax, example, explanation, os}], troubleshooting [{symptom, probableCause, steps, verificationCommand}], logDirectories [{path, os, purpose, keyFiles}], helpLinks [{title, url, sourceType}], mermaidDiagram (compact flowchart LR representing either the system architecture or troubleshooting flow, whichever fits the topic best, with short quoted node labels).`;
     const prompt = `Create an operational runbook for Product: ${params.product}, Topic: ${params.topic}, Environment: ${params.environmentScope}${params.extraContext ? `, Extra context: ${params.extraContext}` : ''}. Include only official vendor https:// documentation links.`;
 
-    const direct = await callDirectByok({ byok, systemInstruction, prompt });
+    const direct = await callDirectByok({
+      byok,
+      modelOverride: params.model,
+      systemInstruction,
+      prompt,
+    });
     const parsed = safeParseJson<Record<string, unknown>>(direct.text);
     return buildDirectRunbookFromJson(parsed, {
       product: params.product,
@@ -459,6 +533,7 @@ export async function sendAssistantApi(params: {
   endpoint: 'chat' | 'diagnose';
   message: string;
   provider: ProviderId;
+  model?: string;
   runbookContext: {
     product: string;
     topic: string;
@@ -475,6 +550,7 @@ export async function sendAssistantApi(params: {
       body: JSON.stringify({
         message: params.message,
         provider: params.provider,
+        model: params.model,
         runbookContext: params.runbookContext,
         history: params.history,
       }),
@@ -498,7 +574,12 @@ export async function sendAssistantApi(params: {
     const systemInstruction = `You are an Enterprise Support & Troubleshooting Assistant. Product: ${params.runbookContext.product}, Topic: ${params.runbookContext.topic}, OS: ${params.runbookContext.environmentScope}. Return strictly valid JSON with keys: answer, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}.`;
     const prompt = `${isLogMode ? 'Diagnose this error log:\n' : 'Answer this troubleshooting question:\n'}${params.message}`;
 
-    const direct = await callDirectByok({ byok, systemInstruction, prompt });
+    const direct = await callDirectByok({
+      byok,
+      modelOverride: params.model,
+      systemInstruction,
+      prompt,
+    });
     const parsed = safeParseJson<Record<string, unknown>>(direct.text);
     const needsMoreDetails = Boolean(parsed.needsMoreDetails);
     return {
@@ -524,6 +605,7 @@ export async function draftKnowledgeWithAiApi(params: {
   existingSummary?: string;
   existingCommands?: string;
   provider: ProviderId;
+  model?: string;
 }): Promise<{ summary: string; commandsText: string }> {
   const prompt = [
     `Topic Name: ${params.topicName}`,
@@ -539,6 +621,7 @@ export async function draftKnowledgeWithAiApi(params: {
     endpoint: 'chat',
     message: `${prompt}\nFormat your answer clearly with a short summary paragraph followed by reference commands.`,
     provider: params.provider,
+    model: params.model,
     runbookContext: {
       product: params.topicName,
       topic: params.topicName,

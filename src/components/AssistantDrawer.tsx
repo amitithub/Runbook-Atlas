@@ -1,19 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BookOpen, FileTerminal, MessageSquare, Send, Trash2, X } from 'lucide-react';
 import type { ChatMessage, KnowledgeEntry, ProviderId, ProviderStatus, Runbook } from '../types';
-import { sendAssistantApi, StaticBackendUnavailableError } from '../services/apiClient';
+import {
+  PROVIDER_MODEL_PRESETS,
+  sendAssistantApi,
+  StaticBackendUnavailableError,
+} from '../services/apiClient';
 import { findBestKnowledgeMatch, formatKnowledgeAssistantAnswer } from '../utils/runbookUtils';
 
 interface AssistantDrawerProps {
   isOpen: boolean;
   onClose: () => void;
-  runbook: Runbook;
+  runbook: Runbook | null;
   messages: ChatMessage[];
   onAppendMessages: (newMsgs: ChatMessage[]) => void;
   onClearHistory: () => void;
   providers: ProviderStatus[];
   selectedProvider: ProviderId;
+  selectedModel: string;
   onSelectProvider: (p: ProviderId) => void;
+  onSelectModel: (m: string) => void;
   knowledgeEntries: KnowledgeEntry[];
   prefilledPrompt: string;
   onConsumePrefilledPrompt: () => void;
@@ -26,9 +32,11 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
   messages,
   onAppendMessages,
   onClearHistory,
-  providers,
+  providers: _providers,
   selectedProvider,
-  onSelectProvider,
+  selectedModel,
+  onSelectProvider: _onSelectProvider,
+  onSelectModel,
   knowledgeEntries,
   prefilledPrompt,
   onConsumePrefilledPrompt,
@@ -39,14 +47,17 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
+  const ctxProduct = runbook?.product || 'General';
+  const ctxTopic = runbook?.topic || 'Troubleshooting & Triage';
+
   const kbMatchForContext = useMemo(
     () =>
       findBestKnowledgeMatch(knowledgeEntries, {
-        product: runbook.product,
-        topic: runbook.topic,
+        product: runbook?.product || '',
+        topic: runbook?.topic || '',
         queryText: input,
       }),
-    [knowledgeEntries, runbook.product, runbook.topic, input]
+    [knowledgeEntries, runbook?.product, runbook?.topic, input]
   );
 
   const submitMessage = useCallback(
@@ -67,8 +78,8 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
 
       // Always check Knowledge Base first before invoking any AI model
       const matchedKb = findBestKnowledgeMatch(knowledgeEntries, {
-        product: runbook.product,
-        topic: runbook.topic,
+        product: runbook?.product || '',
+        topic: runbook?.topic || '',
         queryText: trimmed,
       });
 
@@ -104,12 +115,13 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
           endpoint: submitMode === 'log-diagnosis' ? 'diagnose' : 'chat',
           message: trimmed,
           provider: selectedProvider,
+          model: selectedModel,
           runbookContext: {
-            product: runbook.product,
-            topic: runbook.topic,
-            environmentScope: runbook.environmentScope,
-            summary: runbook.summary,
-            logDirectories: runbook.logDirectories.map((l) => l.path),
+            product: ctxProduct,
+            topic: ctxTopic,
+            environmentScope: runbook?.environmentScope || 'all',
+            summary: runbook?.summary || '',
+            logDirectories: (runbook?.logDirectories || []).map((l) => l.path),
           },
           history: [...messages, userMsg].slice(-6).map((m) => ({
             role: m.role,
@@ -133,17 +145,19 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
         onAppendMessages([assistantMsg]);
       } catch (err) {
         if (err instanceof StaticBackendUnavailableError) {
-          const topLogs = runbook.logDirectories.slice(0, 2).map((l) => `- ${l.path}: ${l.purpose}`).join('\n');
-          const topCommands = runbook.commands.slice(0, 2).map((c) => `- ${c.title}: ${c.example}`).join('\n');
+          const topLogs = (runbook?.logDirectories || []).slice(0, 2).map((l) => `- ${l.path}: ${l.purpose}`).join('\n');
+          const topCommands = (runbook?.commands || []).slice(0, 2).map((c) => `- ${c.title}: ${c.example}`).join('\n');
           const offlineReply: ChatMessage = {
             id: `msg_${Date.now()}_local`,
             role: 'assistant',
             mode: submitMode,
             content: [
-              `Live AI assistant is unavailable on static hosting (no backend proxy configured). Here are the relevant local details from "${runbook.topic}":`,
+              `Live AI assistant is unavailable without a backend proxy or Settings BYOK key.${
+                runbook ? ` Here are relevant local details from "${runbook.topic}":` : ''
+              }`,
               topCommands ? `\nVerified Commands:\n${topCommands}` : '',
               topLogs ? `\nLog Locations:\n${topLogs}` : '',
-              '\nTip: Add a BYOK API key in Settings (gear icon) or save entries in the Knowledge Base tab for instant answers.',
+              '\nTip: Add an API key & model in Settings (gear icon) or save entries in the Knowledge Base tab for instant answers.',
             ]
               .filter(Boolean)
               .join('\n'),
@@ -169,15 +183,25 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
         setIsSending(false);
       }
     },
-    [isSending, knowledgeEntries, messages, onAppendMessages, runbook, selectedProvider]
+    [
+      ctxProduct,
+      ctxTopic,
+      isSending,
+      knowledgeEntries,
+      messages,
+      onAppendMessages,
+      runbook,
+      selectedModel,
+      selectedProvider,
+    ]
   );
 
   useEffect(() => {
     if (isOpen && prefilledPrompt) {
       setMode('chat');
       const matched = findBestKnowledgeMatch(knowledgeEntries, {
-        product: runbook.product,
-        topic: runbook.topic,
+        product: runbook?.product || '',
+        topic: runbook?.topic || '',
         queryText: prefilledPrompt,
       });
       onConsumePrefilledPrompt();
@@ -187,7 +211,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
         setInput(prefilledPrompt);
       }
     }
-  }, [isOpen, prefilledPrompt, knowledgeEntries, runbook.product, runbook.topic, onConsumePrefilledPrompt, submitMessage]);
+  }, [isOpen, prefilledPrompt, knowledgeEntries, runbook?.product, runbook?.topic, onConsumePrefilledPrompt, submitMessage]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -214,7 +238,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
               AI Troubleshooting Assistant
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Context: {runbook.product} · {runbook.topic}
+              {runbook ? `Context: ${runbook.product} · ${runbook.topic}` : 'General Triage & Knowledge Base'}
             </p>
           </div>
           <div className="flex items-center gap-1">
@@ -268,6 +292,23 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
               Diagnose Error Log
             </button>
           </div>
+
+          {(PROVIDER_MODEL_PRESETS[selectedProvider] || []).length > 0 && (
+            <select
+              value={selectedModel}
+              onChange={(e) => onSelectModel(e.target.value)}
+              aria-label="Select assistant AI model"
+              className="px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 max-w-[200px]"
+            >
+              {(PROVIDER_MODEL_PRESETS[selectedProvider] || []).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                </option>
+              ))}
+              {!(PROVIDER_MODEL_PRESETS[selectedProvider] || []).some((m) => m.id === selectedModel) &&
+                selectedModel && <option value={selectedModel}>{selectedModel}</option>}
+            </select>
+          )}
         </div>
 
         {/* Messages Feed */}
@@ -279,12 +320,12 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
               </p>
               <div className="space-y-2">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Quick prompts for {runbook.product}:
+                  Quick prompts{runbook ? ` for ${runbook.product}` : ''}:
                 </p>
                 {[
-                  `What are the top 3 permissions or dependencies that commonly break ${runbook.topic}?`,
-                  `Give me a concise 3-line customer explanation for ${runbook.topic}.`,
-                  `Which exact log file should I open first if ${runbook.product} fails here?`,
+                  `What are the top 3 permissions or dependencies that commonly break ${ctxTopic}?`,
+                  `Give me a concise 3-line customer explanation for ${ctxTopic}.`,
+                  `Which exact log file should I open first if ${ctxProduct} fails here?`,
                 ].map((q) => (
                   <button
                     key={q}
@@ -407,7 +448,9 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
             placeholder={
               mode === 'log-diagnosis'
                 ? 'Paste raw error stack trace, Tableau log snippet, Salesforce Flow error email, or journalctl output...'
-                : `Ask about ${runbook.product} — ${runbook.topic}...`
+                : runbook
+                ? `Ask about ${runbook.product} — ${runbook.topic}...`
+                : 'Ask a troubleshooting question or search Knowledge Base...'
             }
             className={`w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 ${
               mode === 'log-diagnosis' ? 'font-mono text-xs' : ''

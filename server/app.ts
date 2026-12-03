@@ -13,12 +13,14 @@ const RunbookRequestSchema = z.object({
   environmentScope: z.enum(['all', 'linux', 'windows', 'mac']).default('all'),
   extraContext: z.string().trim().max(1500).optional(),
   provider: z.enum(['gemini', 'openrouter', 'custom']).default('gemini'),
+  model: z.string().trim().max(120).optional(),
 });
 
 const AssistantRequestSchema = z.object({
   message: z.string().trim().min(1, 'Message or error log is required').max(6000),
   mode: z.enum(['chat', 'log-diagnosis']).default('chat'),
   provider: z.enum(['gemini', 'openrouter', 'custom']).default('gemini'),
+  model: z.string().trim().max(120).optional(),
   runbookContext: z.object({
     product: z.string().trim().max(80),
     topic: z.string().trim().max(140),

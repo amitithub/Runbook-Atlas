@@ -165,4 +165,55 @@ describe('apiClient 405 static-host handling & BYOK fallback', () => {
     expect(rb.summary).toBe('Recovered via BYOK on server 400');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('uses the user-selected OpenRouter model instead of a hardcoded slug', async () => {
+    saveSessionByokConfig({
+      provider: 'openrouter',
+      apiKey: 'test-or-key',
+      model: 'google/gemma-3-27b-it',
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('Method Not Allowed', { status: 405 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    answer: 'Answer from gemma-3-27b-it',
+                    needsMoreDetails: false,
+                    clarifyingQuestions: [],
+                    confidenceScore: { overall: 9, clarity: 9, grounding: 9, completeness: 9, rationale: 'OK' },
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const reply = await sendAssistantApi({
+      endpoint: 'chat',
+      message: 'Check logs',
+      provider: 'openrouter',
+      model: 'google/gemma-3-27b-it',
+      runbookContext: {
+        product: 'Linux',
+        topic: 'systemd',
+        environmentScope: 'linux',
+        summary: 'Summary',
+        logDirectories: [],
+      },
+      history: [],
+    });
+
+    expect(reply.modelUsed).toBe('google/gemma-3-27b-it');
+    const bodySent = JSON.parse(String(fetchMock.mock.calls[1][1]?.body || '{}'));
+    expect(bodySent.model).toBe('google/gemma-3-27b-it');
+  });
 });

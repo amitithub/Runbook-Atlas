@@ -16,7 +16,7 @@ import {
 
 export const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
 export const GEMINI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
-const DEFAULT_OPENROUTER_MODEL = 'google/gemma-3-27b-it:free';
+const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
 const DEFAULT_OPENROUTER_FALLBACK = 'meta-llama/llama-3.3-70b-instruct:free';
 
 export interface ProviderExecutionMeta {
@@ -31,6 +31,7 @@ export interface RunbookRequestPayload {
   environmentScope: EnvironmentScope;
   extraContext?: string;
   provider?: ProviderId;
+  model?: string;
 }
 
 export interface ChatRequestPayload {
@@ -45,6 +46,7 @@ export interface ChatRequestPayload {
   };
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   provider?: ProviderId;
+  model?: string;
 }
 
 export interface AssistantStructuredReply extends ProviderExecutionMeta {
@@ -221,6 +223,7 @@ async function callOpenAiCompatible(params: {
 
 async function executeWithFallback(params: {
   provider: ProviderId;
+  model?: string;
   systemInstruction: string;
   prompt: string;
   useSearch?: boolean;
@@ -233,13 +236,14 @@ async function executeWithFallback(params: {
 }> {
   const delay = params.deps?.delayMs ?? defaultDelay;
   const fetchFn = params.deps?.fetchFn ?? fetch;
+  const requestedModel = params.model?.trim();
 
   if (params.provider === 'openrouter') {
     const apiKey = process.env.OPENROUTER_API_KEY?.trim();
     if (!apiKey) {
       throw new Error('OPENROUTER_API_KEY is not configured in server Secrets.');
     }
-    const primary = process.env.OPENROUTER_DEFAULT_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+    const primary = requestedModel || process.env.OPENROUTER_DEFAULT_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
     const fallback = process.env.OPENROUTER_FALLBACK_MODEL?.trim() || DEFAULT_OPENROUTER_FALLBACK;
     const headers = {
       'HTTP-Referer': process.env.APP_URL || 'https://runbook-atlas.local',
@@ -283,7 +287,7 @@ async function executeWithFallback(params: {
   if (params.provider === 'custom') {
     const apiKey = process.env.CUSTOM_AI_API_KEY?.trim();
     const baseUrl = process.env.CUSTOM_AI_BASE_URL?.trim() || '';
-    const model = process.env.CUSTOM_AI_MODEL?.trim();
+    const model = requestedModel || process.env.CUSTOM_AI_MODEL?.trim();
     if (!apiKey || !baseUrl || !model) {
       throw new Error(
         'Custom provider requires CUSTOM_AI_API_KEY, CUSTOM_AI_BASE_URL, and CUSTOM_AI_MODEL in server Secrets.'
@@ -304,11 +308,12 @@ async function executeWithFallback(params: {
     };
   }
 
-  // Default: Gemini Free Tier (gemini-4-hydrogen -> 429/503 fallback -> gemini-3.1-flash-lite)
+  // Default: Gemini Free Tier (user-selected model or gemini-4-hydrogen -> 429/503 fallback -> gemini-3.1-flash-lite)
+  const geminiPrimary = requestedModel || GEMINI_PRIMARY_MODEL;
   const callGemini = params.deps?.callGemini ?? defaultCallGemini;
   try {
     const res = await callGemini({
-      model: GEMINI_PRIMARY_MODEL,
+      model: geminiPrimary,
       systemInstruction: params.systemInstruction,
       prompt: params.prompt,
       useSearch: params.useSearch,
@@ -319,7 +324,7 @@ async function executeWithFallback(params: {
       groundingLinks: res.groundingLinks,
       meta: {
         providerUsed: 'gemini',
-        modelUsed: GEMINI_PRIMARY_MODEL,
+        modelUsed: geminiPrimary,
         usedFallback: false,
       },
     };
@@ -329,7 +334,7 @@ async function executeWithFallback(params: {
     if (params.useSearch && /400|INVALID_ARGUMENT|tool|schema/i.test(errMsg)) {
       try {
         const retryPrimary = await callGemini({
-          model: GEMINI_PRIMARY_MODEL,
+          model: geminiPrimary,
           systemInstruction: params.systemInstruction,
           prompt: params.prompt,
           useSearch: false,
@@ -340,7 +345,7 @@ async function executeWithFallback(params: {
           groundingLinks: retryPrimary.groundingLinks,
           meta: {
             providerUsed: 'gemini',
-            modelUsed: GEMINI_PRIMARY_MODEL,
+            modelUsed: geminiPrimary,
             usedFallback: false,
           },
         };
@@ -554,6 +559,7 @@ Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuest
 
   const exec = await executeWithFallback({
     provider,
+    model: req.model,
     systemInstruction,
     prompt,
     useSearch: true,
@@ -749,6 +755,7 @@ CRITICAL ACCURACY POLICY:
 
   const exec = await executeWithFallback({
     provider,
+    model: req.model,
     systemInstruction,
     prompt,
     useSearch: false,

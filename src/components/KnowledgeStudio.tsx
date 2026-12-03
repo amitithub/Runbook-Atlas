@@ -18,6 +18,7 @@ interface KnowledgeStudioProps {
   knowledgeEntries: KnowledgeEntry[];
   ownerId: string;
   selectedProvider: ProviderId;
+  selectedModel: string;
   onCreateEntry: (entry: KnowledgeEntry) => void;
   onUpdateEntry: (entry: KnowledgeEntry) => void;
   onDeleteEntry: (id: string) => void;
@@ -27,6 +28,7 @@ export const KnowledgeStudio: React.FC<KnowledgeStudioProps> = ({
   knowledgeEntries,
   ownerId,
   selectedProvider,
+  selectedModel,
   onCreateEntry,
   onUpdateEntry,
   onDeleteEntry,
@@ -137,6 +139,7 @@ export const KnowledgeStudio: React.FC<KnowledgeStudioProps> = ({
         existingSummary: formSummary.trim() || undefined,
         existingCommands: formCommands.trim() || undefined,
         provider: selectedProvider,
+        model: selectedModel,
       });
       if (drafted.summary) setFormSummary(drafted.summary);
       if (drafted.commandsText) setFormCommands(drafted.commandsText);

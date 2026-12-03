@@ -1,13 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { Key, Shield, Trash2, X } from 'lucide-react';
 import type { ProviderId } from '../types';
-import { clearSessionByokConfig, loadSessionByokConfig } from '../services/apiClient';
+import {
+  clearSessionByokConfig,
+  getDefaultModelForProvider,
+  loadSelectedModelPref,
+  loadSessionByokConfig,
+  PROVIDER_MODEL_PRESETS,
+} from '../services/apiClient';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   selectedProvider: ProviderId;
+  selectedModel: string;
   onSelectProvider: (p: ProviderId) => void;
+  onSelectModel: (model: string) => void;
   onSaveCustomKey: (provider: ProviderId, apiKey: string, baseUrl?: string, model?: string) => void;
 }
 
@@ -15,13 +23,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
   selectedProvider,
+  selectedModel,
   onSelectProvider,
+  onSelectModel,
   onSaveCustomKey,
 }) => {
   const [provider, setProvider] = useState<ProviderId>(selectedProvider);
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
-  const [model, setModel] = useState('');
+  const [model, setModel] = useState(selectedModel);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   useEffect(() => {
@@ -31,21 +41,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setProvider(existing.provider);
       setApiKey(existing.apiKey);
       setBaseUrl(existing.baseUrl || '');
-      setModel(existing.model || '');
+      setModel(existing.model || loadSelectedModelPref(existing.provider));
     } else {
       setProvider(selectedProvider);
       setApiKey('');
       setBaseUrl('');
-      setModel('');
+      setModel(selectedModel || loadSelectedModelPref(selectedProvider));
     }
-  }, [isOpen, selectedProvider]);
+  }, [isOpen, selectedProvider, selectedModel]);
 
   if (!isOpen) return null;
 
+  const presets = PROVIDER_MODEL_PRESETS[provider] || [];
+  const isPresetModel = presets.some((p) => p.id === model);
+
+  const handleProviderChange = (nextProvider: ProviderId) => {
+    setProvider(nextProvider);
+    setModel(loadSelectedModelPref(nextProvider) || getDefaultModelForProvider(nextProvider));
+  };
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedModel = model.trim() || getDefaultModelForProvider(provider);
     onSelectProvider(provider);
-    onSaveCustomKey(provider, apiKey.trim(), baseUrl.trim(), model.trim());
+    onSelectModel(trimmedModel);
+    onSaveCustomKey(provider, apiKey.trim(), baseUrl.trim(), trimmedModel);
     setSavedSuccess(true);
     setTimeout(() => {
       setSavedSuccess(false);
@@ -57,7 +77,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     clearSessionByokConfig();
     setApiKey('');
     setBaseUrl('');
-    setModel('');
   };
 
   return (
@@ -67,7 +86,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center gap-2">
             <Key className="w-5 h-5 text-blue-700 dark:text-blue-400" />
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              AI Provider &amp; API Key Settings (BYOK)
+              AI Provider, Model &amp; API Key Settings (BYOK)
             </h2>
           </div>
           <button
@@ -87,13 +106,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
             <select
               value={provider}
-              onChange={(e) => setProvider(e.target.value as ProviderId)}
+              onChange={(e) => handleProviderChange(e.target.value as ProviderId)}
               className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
             >
-              <option value="gemini">Gemini Free Tier (gemini-4-hydrogen)</option>
-              <option value="openrouter">OpenRouter (Bring Your Own Key)</option>
+              <option value="gemini">Google Gemini (AI Studio)</option>
+              <option value="openrouter">OpenRouter</option>
               <option value="custom">Custom OpenAI-Compatible API</option>
             </select>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Select Model
+            </label>
+            {presets.length > 0 && (
+              <select
+                value={isPresetModel ? model : '__custom__'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setModel(val === '__custom__' ? '' : val);
+                }}
+                className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              >
+                {presets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label} ({preset.id})
+                  </option>
+                ))}
+                <option value="__custom__">Custom model ID / slug...</option>
+              </select>
+            )}
+            <input
+              type="text"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder={
+                provider === 'gemini'
+                  ? 'e.g., gemini-2.5-flash'
+                  : provider === 'openrouter'
+                  ? 'e.g., openrouter/free or google/gemma-3-27b-it'
+                  : 'e.g., llama-3.3-70b-versatile'
+              }
+              className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+            />
           </div>
 
           <div>
@@ -124,37 +179,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {provider === 'custom' && (
-            <>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Custom Base URL (HTTPS only)
-                </label>
-                <input
-                  type="url"
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder="https://api.groq.com/openai/v1"
-                  className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Model Name
-                </label>
-                <input
-                  type="text"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder="e.g., llama-3.3-70b-versatile"
-                  className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-            </>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Custom Base URL (HTTPS only)
+              </label>
+              <input
+                type="url"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="https://api.groq.com/openai/v1"
+                className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
           )}
 
           <div className="flex items-center gap-2 p-3 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
             <Shield className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Knowledge Base matches always resolve locally first. BYOK keys enable live AI fallback when hosted statically.</span>
+            <span>Knowledge Base matches always resolve locally first. Choose any provider &amp; model without hardcoding.</span>
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
@@ -172,7 +213,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="submit"
               className="px-4 py-2 text-sm font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white"
             >
-              Save Key &amp; Provider
+              Save Settings
             </button>
           </div>
         </form>

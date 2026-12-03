@@ -37,6 +37,11 @@ import {
 import {
   fetchProviders,
   generateRunbookApi,
+  getDefaultModelForProvider,
+  loadSelectedModelPref,
+  loadSessionByokConfig,
+  PROVIDER_MODEL_PRESETS,
+  saveSelectedModelPref,
   saveSessionByokConfig,
   StaticBackendUnavailableError,
 } from './services/apiClient';
@@ -102,10 +107,8 @@ export default function App() {
     loadLocalCannedComments()
   );
   const [knowledgeEntries, setKnowledgeEntries] = useState<KnowledgeEntry[]>(() => loadLocalKnowledge());
-  const [activeRunbookId, setActiveRunbookId] = useState<string>(() => {
-    const initial = loadLocalRunbooks();
-    return initial[0]?.id || SEED_RUNBOOKS[0].id;
-  });
+  // Default view shows placeholder only and does not auto-open previous runbooks
+  const [activeRunbookId, setActiveRunbookId] = useState<string>('');
 
   const handleCreateKnowledge = async (entry: KnowledgeEntry) => {
     if (user) {
@@ -164,8 +167,24 @@ export default function App() {
       description: 'Default free-tier Gemini with automatic 429 fallback.',
     },
   ]);
-  const [selectedProvider, setSelectedProvider] = useState<ProviderId>('gemini');
+  const [selectedProvider, setSelectedProvider] = useState<ProviderId>(
+    () => loadSessionByokConfig()?.provider || 'gemini'
+  );
+  const [selectedModel, setSelectedModel] = useState<string>(() =>
+    loadSelectedModelPref(loadSessionByokConfig()?.provider || 'gemini')
+  );
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  const handleSelectProvider = (prov: ProviderId) => {
+    setSelectedProvider(prov);
+    const nextModel = loadSelectedModelPref(prov) || getDefaultModelForProvider(prov);
+    setSelectedModel(nextModel);
+  };
+
+  const handleSelectModel = (modelId: string) => {
+    setSelectedModel(modelId);
+    saveSelectedModelPref(selectedProvider, modelId);
+  };
 
   // Assistant Drawer state (F-08, F-09)
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
@@ -239,9 +258,7 @@ export default function App() {
       user.uid,
       (cloudRunbooks) => {
         setRunbooks(cloudRunbooks);
-        setActiveRunbookId((curr) =>
-          cloudRunbooks.some((r) => r.id === curr) ? curr : cloudRunbooks[0]?.id || ''
-        );
+        setActiveRunbookId((curr) => (cloudRunbooks.some((r) => r.id === curr) ? curr : ''));
       },
       (err) => setSyncNotice(`Cloud sync error: ${err.message}`)
     );
@@ -284,7 +301,7 @@ export default function App() {
   }, [chatsByRunbook]);
 
   const activeRunbook = useMemo(
-    () => runbooks.find((r) => r.id === activeRunbookId) || runbooks[0] || null,
+    () => (activeRunbookId ? runbooks.find((r) => r.id === activeRunbookId) || null : null),
     [runbooks, activeRunbookId]
   );
 
@@ -337,12 +354,13 @@ export default function App() {
     async (id: string) => {
       if (user) {
         await deleteCloudRunbook(user.uid, id);
+        setActiveRunbookId((curr) => (curr === id ? '' : curr));
       } else {
         setRunbooks((prev) => {
           const next = prev.filter((r) => r.id !== id);
           const safeNext = next.length > 0 ? next : SEED_RUNBOOKS;
           saveLocalRunbooks(safeNext);
-          setActiveRunbookId(safeNext[0].id);
+          setActiveRunbookId((curr) => (curr === id ? '' : curr));
           return safeNext;
         });
       }
@@ -399,6 +417,7 @@ export default function App() {
           environmentScope: envInput,
           extraContext,
           provider: selectedProvider,
+          model: selectedModel,
         });
         await persistNewRunbook({
           ...generated,
@@ -559,7 +578,8 @@ export default function App() {
     }
   };
 
-  const activeMessages = activeRunbook ? chatsByRunbook[activeRunbook.id] || [] : [];
+  const chatScopeId = activeRunbook?.id || 'general';
+  const activeMessages = chatsByRunbook[chatScopeId] || [];
 
   return (
     <div className="min-h-screen flex flex-col bg-white dark:bg-gradient-to-b dark:from-[#060b1f] dark:via-[#0b132b] dark:to-[#040711] text-slate-900 dark:text-slate-100 relative">
@@ -889,7 +909,63 @@ export default function App() {
                       ))}
                     </div>
 
+                    <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-400">
+                      <label htmlFor="provider-select" className="font-medium text-slate-700 dark:text-slate-300">
+                        AI:
+                      </label>
+                      <select
+                        id="provider-select"
+                        value={selectedProvider}
+                        onChange={(e) => handleSelectProvider(e.target.value as ProviderId)}
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 text-xs"
+                      >
+                        <option value="gemini">Gemini</option>
+                        <option value="openrouter">OpenRouter</option>
+                        <option value="custom">Custom</option>
+                      </select>
+
+                      {(PROVIDER_MODEL_PRESETS[selectedProvider] || []).length > 0 ? (
+                        <select
+                          id="model-select"
+                          aria-label="Select AI model"
+                          value={
+                            (PROVIDER_MODEL_PRESETS[selectedProvider] || []).some(
+                              (m) => m.id === selectedModel
+                            )
+                              ? selectedModel
+                              : '__custom__'
+                          }
+                          onChange={(e) => {
+                            if (e.target.value === '__custom__') {
+                              setIsSettingsOpen(true);
+                            } else {
+                              handleSelectModel(e.target.value);
+                            }
+                          }}
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 text-xs font-mono max-w-[210px]"
+                        >
+                          {(PROVIDER_MODEL_PRESETS[selectedProvider] || []).map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.id}
+                            </option>
+                          ))}
+                          {!(PROVIDER_MODEL_PRESETS[selectedProvider] || []).some(
+                            (m) => m.id === selectedModel
+                          ) &&
+                            selectedModel && <option value={selectedModel}>{selectedModel}</option>}
+                          <option value="__custom__">Custom model...</option>
+                        </select>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setIsSettingsOpen(true)}
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 text-xs font-mono"
+                        >
+                          {selectedModel || 'Configure model...'}
+                        </button>
+                      )}
                     </div>
+                  </div>
 
                   {kbMatchPreview && (
                     <div className="px-3 py-2 rounded-md border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2">
@@ -963,13 +1039,27 @@ export default function App() {
                     onOpenQuickTemplate={() => setActiveTab('templates')}
                   />
                 ) : (
-                  <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-10 text-center space-y-3">
+                  <div className="border border-dashed border-slate-300 dark:border-slate-700 rounded-lg p-10 text-center space-y-3 bg-slate-50/40 dark:bg-slate-900/30">
                     <p className="text-base font-medium text-slate-900 dark:text-slate-100">
-                      No runbook selected
+                      Ready to generate or look up a runbook
                     </p>
-                    <p className="text-sm text-slate-600 dark:text-slate-400">
-                      Enter a Product and Topic above or create a manual guide to begin.
+                    <p className="text-sm text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
+                      Enter a Product and Topic above (Knowledge Base entries are checked first), select a saved guide from the sidebar, or create one manually.
                     </p>
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const blank = createBlankRunbook(user?.uid || 'guest', '', '', 'all');
+                          blank.summary = '';
+                          setEditingRunbook({ runbook: blank, isNew: true });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Create Manual Runbook
+                      </button>
+                    </div>
                   </div>
                 )}
               </>
@@ -995,6 +1085,7 @@ export default function App() {
                 knowledgeEntries={knowledgeEntries}
                 ownerId={user?.uid || 'guest'}
                 selectedProvider={selectedProvider}
+                selectedModel={selectedModel}
                 onCreateEntry={(entry) => void handleCreateKnowledge(entry)}
                 onUpdateEntry={(entry) => void handleUpdateKnowledge(entry)}
                 onDeleteEntry={(id) => void handleDeleteKnowledge(id)}
@@ -1006,14 +1097,20 @@ export default function App() {
         </main>
       </div>
 
-      {/* Settings Modal (BYOK API Keys) */}
+      {/* Settings Modal (BYOK API Keys & Model Selection) */}
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         selectedProvider={selectedProvider}
-        onSelectProvider={setSelectedProvider}
+        selectedModel={selectedModel}
+        onSelectProvider={handleSelectProvider}
+        onSelectModel={handleSelectModel}
         onSaveCustomKey={(prov, key, url, mod) => {
           setSelectedProvider(prov);
+          if (mod) {
+            setSelectedModel(mod);
+            saveSelectedModelPref(prov, mod);
+          }
           saveSessionByokConfig({
             provider: prov,
             apiKey: key,
@@ -1044,32 +1141,32 @@ export default function App() {
       )}
 
       {/* Slide-Over AI Troubleshooting & Log Diagnosis Drawer */}
-      {activeRunbook && (
-        <AssistantDrawer
-          isOpen={isAssistantOpen}
-          onClose={() => setIsAssistantOpen(false)}
-          runbook={activeRunbook}
-          messages={activeMessages}
-          onAppendMessages={(newMsgs) =>
-            setChatsByRunbook((prev) => ({
-              ...prev,
-              [activeRunbook.id]: [...(prev[activeRunbook.id] || []), ...newMsgs],
-            }))
-          }
-          onClearHistory={() =>
-            setChatsByRunbook((prev) => ({
-              ...prev,
-              [activeRunbook.id]: [],
-            }))
-          }
-          providers={providers}
-          selectedProvider={selectedProvider}
-          onSelectProvider={setSelectedProvider}
-          knowledgeEntries={knowledgeEntries}
-          prefilledPrompt={prefilledPrompt}
-          onConsumePrefilledPrompt={() => setPrefilledPrompt('')}
-        />
-      )}
+      <AssistantDrawer
+        isOpen={isAssistantOpen}
+        onClose={() => setIsAssistantOpen(false)}
+        runbook={activeRunbook}
+        messages={activeMessages}
+        onAppendMessages={(newMsgs) =>
+          setChatsByRunbook((prev) => ({
+            ...prev,
+            [chatScopeId]: [...(prev[chatScopeId] || []), ...newMsgs],
+          }))
+        }
+        onClearHistory={() =>
+          setChatsByRunbook((prev) => ({
+            ...prev,
+            [chatScopeId]: [],
+          }))
+        }
+        providers={providers}
+        selectedProvider={selectedProvider}
+        selectedModel={selectedModel}
+        onSelectProvider={handleSelectProvider}
+        onSelectModel={handleSelectModel}
+        knowledgeEntries={knowledgeEntries}
+        prefilledPrompt={prefilledPrompt}
+        onConsumePrefilledPrompt={() => setPrefilledPrompt('')}
+      />
     </div>
   );
 }
