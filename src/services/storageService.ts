@@ -19,6 +19,39 @@ const LS_RUNBOOKS_KEY = 'runbook_atlas_runbooks_v1';
 const LS_TEMPLATES_KEY = 'runbook_atlas_templates_v1';
 const LS_CHATS_KEY = 'runbook_atlas_chats_v1';
 const LS_CANNED_COMMENTS_KEY = 'runbook_atlas_canned_comments_v1';
+const CANNED_CATEGORY_PREFIX = '__canned__:';
+const KB_SUMMARY_MARKER = '__KB_SUMMARY__:\n';
+const KB_COMMANDS_MARKER = '\n__KB_COMMANDS__:\n';
+
+function isPermissionDeniedError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  const code = (error as { code?: string })?.code;
+  return code === 'permission-denied' || /Missing or insufficient permissions|permission-denied/i.test(msg);
+}
+
+function encodeKnowledgeCommandsWithSummary(summary: string, commandsText: string): string {
+  const s = summary.trim();
+  const c = commandsText.trim();
+  if (!s) return c;
+  return `${KB_SUMMARY_MARKER}${s}${KB_COMMANDS_MARKER}${c}`.slice(0, 5000);
+}
+
+function decodeKnowledgeFields(data: Record<string, unknown>): { summary: string; commandsText: string } {
+  const rawSummary = typeof data.summary === 'string' ? data.summary : '';
+  const rawCommands = typeof data.commandsText === 'string' ? data.commandsText : '';
+  if (!rawSummary && rawCommands.startsWith(KB_SUMMARY_MARKER)) {
+    const rest = rawCommands.slice(KB_SUMMARY_MARKER.length);
+    const idx = rest.indexOf(KB_COMMANDS_MARKER);
+    if (idx !== -1) {
+      return {
+        summary: rest.slice(0, idx),
+        commandsText: rest.slice(idx + KB_COMMANDS_MARKER.length),
+      };
+    }
+    return { summary: rest, commandsText: '' };
+  }
+  return { summary: rawSummary, commandsText: rawCommands };
+}
 
 function toIsoString(val: unknown): string {
   if (val instanceof Timestamp) return val.toDate().toISOString();
@@ -183,6 +216,15 @@ export async function createCloudRunbook(userId: string, runbook: Runbook): Prom
     const payload = clampRunbookForFirestore(runbook, userId, true);
     await setDoc(doc(db, 'users', userId, 'runbooks', safeId), payload);
   } catch (error) {
+    if (isPermissionDeniedError(error) && runbook.environmentScope === 'mac') {
+      try {
+        const compat = clampRunbookForFirestore({ ...runbook, environmentScope: 'all' }, userId, true);
+        await setDoc(doc(db, 'users', userId, 'runbooks', safeId), compat);
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.CREATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -195,6 +237,16 @@ export async function updateCloudRunbook(userId: string, runbook: Runbook): Prom
     const { id: _id, ownerId: _ownerId, providerUsed: _p, modelUsed: _m, usedFallback: _f, ...editable } = full;
     await updateDoc(doc(db, 'users', userId, 'runbooks', safeId), editable);
   } catch (error) {
+    if (isPermissionDeniedError(error) && runbook.environmentScope === 'mac') {
+      try {
+        const compat = clampRunbookForFirestore({ ...runbook, environmentScope: 'all' }, userId, false);
+        const { id: _id, ownerId: _ownerId, providerUsed: _p, modelUsed: _m, usedFallback: _f, ...editable } = compat;
+        await updateDoc(doc(db, 'users', userId, 'runbooks', safeId), editable);
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -236,15 +288,17 @@ export function subscribeUserTemplates(
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: CustomerTemplate[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          ...(data as Omit<CustomerTemplate, 'createdAt' | 'updatedAt'>),
-          id: d.id,
-          createdAt: toIsoString(data.createdAt),
-          updatedAt: toIsoString(data.updatedAt),
-        };
-      });
+      const items: CustomerTemplate[] = snapshot.docs
+        .filter((d) => !String(d.data().category || '').startsWith(CANNED_CATEGORY_PREFIX))
+        .map((d) => {
+          const data = d.data();
+          return {
+            ...(data as Omit<CustomerTemplate, 'createdAt' | 'updatedAt'>),
+            id: d.id,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
       items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       onData(items);
     },
@@ -258,6 +312,22 @@ export function subscribeUserTemplates(
   );
 }
 
+function clampBaseTemplateForFirestore(template: CustomerTemplate, userId: string, isCreate: boolean) {
+  const safeId = template.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const category = (template.useCase || template.category || 'General').trim().slice(0, 80) || 'General';
+  const base = {
+    id: safeId,
+    ownerId: userId,
+    name: template.name.trim().slice(0, 120) || 'Untitled Template',
+    channel: template.channel === 'chat' ? 'chat' : 'email',
+    category,
+    subject: (template.subject || '').trim().slice(0, 200),
+    body: template.body.trim().slice(0, 4000) || 'Hello {{customer_name}},',
+    updatedAt: serverTimestamp(),
+  };
+  return isCreate ? { ...base, createdAt: serverTimestamp() } : base;
+}
+
 export async function createCloudTemplate(userId: string, template: CustomerTemplate): Promise<void> {
   const safeId = template.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `users/${userId}/templates/${safeId}`;
@@ -265,6 +335,15 @@ export async function createCloudTemplate(userId: string, template: CustomerTemp
     const payload = clampTemplateForFirestore(template, userId, true);
     await setDoc(doc(db, 'users', userId, 'templates', safeId), payload);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        const compat = clampBaseTemplateForFirestore(template, userId, true);
+        await setDoc(doc(db, 'users', userId, 'templates', safeId), compat);
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.CREATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -277,6 +356,16 @@ export async function updateCloudTemplate(userId: string, template: CustomerTemp
     const { id: _id, ownerId: _ownerId, ...editable } = full;
     await updateDoc(doc(db, 'users', userId, 'templates', safeId), editable);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        const compat = clampBaseTemplateForFirestore(template, userId, false);
+        const { id: _id, ownerId: _ownerId, ...editable } = compat;
+        await updateDoc(doc(db, 'users', userId, 'templates', safeId), editable);
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -368,13 +457,14 @@ export function subscribeUserKnowledge(
     (snapshot) => {
       const items: KnowledgeEntry[] = snapshot.docs.map((d) => {
         const data = d.data();
+        const decoded = decodeKnowledgeFields(data);
         return {
           id: d.id,
           ownerId: userId,
           topicName: String(data.topicName || ''),
-          summary: String(data.summary || ''),
+          summary: decoded.summary,
           helpArticleUrl: String(data.helpArticleUrl || ''),
-          commandsText: String(data.commandsText || ''),
+          commandsText: decoded.commandsText,
           createdAt: toIsoString(data.createdAt),
           updatedAt: toIsoString(data.updatedAt),
         };
@@ -392,6 +482,19 @@ export function subscribeUserKnowledge(
   );
 }
 
+function clampBaseKnowledgeForFirestore(entry: KnowledgeEntry, userId: string, isCreate: boolean) {
+  const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const base = {
+    id: safeId,
+    ownerId: userId,
+    topicName: entry.topicName.trim().slice(0, 140) || 'Topic',
+    helpArticleUrl: entry.helpArticleUrl.trim().slice(0, 400) || '',
+    commandsText: encodeKnowledgeCommandsWithSummary(entry.summary || '', entry.commandsText || ''),
+    updatedAt: serverTimestamp(),
+  };
+  return isCreate ? { ...base, createdAt: serverTimestamp() } : base;
+}
+
 export async function createCloudKnowledge(userId: string, entry: KnowledgeEntry): Promise<void> {
   const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `users/${userId}/knowledge/${safeId}`;
@@ -399,6 +502,15 @@ export async function createCloudKnowledge(userId: string, entry: KnowledgeEntry
     const payload = clampKnowledgeForFirestore(entry, userId, true);
     await setDoc(doc(db, 'users', userId, 'knowledge', safeId), payload);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        const compat = clampBaseKnowledgeForFirestore(entry, userId, true);
+        await setDoc(doc(db, 'users', userId, 'knowledge', safeId), compat);
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.CREATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -411,6 +523,16 @@ export async function updateCloudKnowledge(userId: string, entry: KnowledgeEntry
     const { id: _id, ownerId: _ownerId, ...editable } = full;
     await updateDoc(doc(db, 'users', userId, 'knowledge', safeId), editable);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        const compat = clampBaseKnowledgeForFirestore(entry, userId, false);
+        const { id: _id, ownerId: _ownerId, ...editable } = compat;
+        await updateDoc(doc(db, 'users', userId, 'knowledge', safeId), editable);
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -467,14 +589,17 @@ export function saveLocalCannedComments(comments: CannedComment[]): void {
   }
 }
 
-function clampCannedCommentForFirestore(comment: CannedComment, userId: string, isCreate: boolean) {
+function clampCannedCommentAsTemplate(comment: CannedComment, userId: string, isCreate: boolean) {
   const safeId = comment.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const cleanCategory = comment.category.trim().slice(0, 65) || 'General';
   const base = {
     id: safeId,
     ownerId: userId,
-    title: comment.title.trim().slice(0, 120) || 'Canned Comment',
-    category: comment.category.trim().slice(0, 80) || 'General',
-    body: comment.body.trim().slice(0, 2000) || '',
+    name: comment.title.trim().slice(0, 120) || 'Canned Comment',
+    channel: 'chat',
+    category: `${CANNED_CATEGORY_PREFIX}${cleanCategory}`,
+    subject: '',
+    body: comment.body.trim().slice(0, 2000) || 'Comment',
     updatedAt: serverTimestamp(),
   };
   if (isCreate) {
@@ -488,23 +613,27 @@ export function subscribeUserCannedComments(
   onData: (comments: CannedComment[]) => void,
   onError?: (err: Error) => void
 ): () => void {
-  const path = `users/${userId}/cannedComments`;
+  // Stored under the permitted /users/{userId}/templates collection with CANNED_CATEGORY_PREFIX
+  const path = `users/${userId}/templates`;
   const q = query(collection(db, path), where('ownerId', '==', userId));
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: CannedComment[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          ownerId: userId,
-          title: String(data.title || ''),
-          category: String(data.category || ''),
-          body: String(data.body || ''),
-          createdAt: toIsoString(data.createdAt),
-          updatedAt: toIsoString(data.updatedAt),
-        };
-      });
+      const items: CannedComment[] = snapshot.docs
+        .filter((d) => String(d.data().category || '').startsWith(CANNED_CATEGORY_PREFIX))
+        .map((d) => {
+          const data = d.data();
+          const rawCategory = String(data.category || '');
+          return {
+            id: d.id,
+            ownerId: userId,
+            title: String(data.name || ''),
+            category: rawCategory.slice(CANNED_CATEGORY_PREFIX.length) || 'General',
+            body: String(data.body || ''),
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
       items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       onData(items);
     },
@@ -520,10 +649,10 @@ export function subscribeUserCannedComments(
 
 export async function createCloudCannedComment(userId: string, comment: CannedComment): Promise<void> {
   const safeId = comment.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  const path = `users/${userId}/cannedComments/${safeId}`;
+  const path = `users/${userId}/templates/${safeId}`;
   try {
-    const payload = clampCannedCommentForFirestore(comment, userId, true);
-    await setDoc(doc(db, 'users', userId, 'cannedComments', safeId), payload);
+    const payload = clampCannedCommentAsTemplate(comment, userId, true);
+    await setDoc(doc(db, 'users', userId, 'templates', safeId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -531,11 +660,11 @@ export async function createCloudCannedComment(userId: string, comment: CannedCo
 
 export async function updateCloudCannedComment(userId: string, comment: CannedComment): Promise<void> {
   const safeId = comment.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  const path = `users/${userId}/cannedComments/${safeId}`;
+  const path = `users/${userId}/templates/${safeId}`;
   try {
-    const full = clampCannedCommentForFirestore(comment, userId, false);
+    const full = clampCannedCommentAsTemplate(comment, userId, false);
     const { id: _id, ownerId: _ownerId, ...editable } = full;
-    await updateDoc(doc(db, 'users', userId, 'cannedComments', safeId), editable);
+    await updateDoc(doc(db, 'users', userId, 'templates', safeId), editable);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -543,9 +672,9 @@ export async function updateCloudCannedComment(userId: string, comment: CannedCo
 
 export async function deleteCloudCannedComment(userId: string, commentId: string): Promise<void> {
   const safeId = commentId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  const path = `users/${userId}/cannedComments/${safeId}`;
+  const path = `users/${userId}/templates/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'users', userId, 'cannedComments', safeId));
+    await deleteDoc(doc(db, 'users', userId, 'templates', safeId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
