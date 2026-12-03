@@ -115,11 +115,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder="Paste your API key for this browser session..."
+              placeholder="Enter your API key..."
               className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
             />
             <p className="text-[11px] text-slate-500 mt-1">
-              Held only in this browser tab&apos;s sessionStorage for direct BYOK requests on static hosting; never committed or logged.
+              Stored locally in your browser so it persists across reloads and automatically powers AI requests whenever server Secrets are unset.
             </p>
           </div>
 

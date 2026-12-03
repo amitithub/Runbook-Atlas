@@ -64,7 +64,7 @@ service cloud.firestore {
         && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.product is string && data.product.size() >= 1 && data.product.size() <= 100
         && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 180
-        && data.environmentScope in ['all', 'linux', 'windows', 'cloud']
+        && data.environmentScope in ['all', 'linux', 'windows', 'mac', 'cloud']
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 2000
         && data.dependencies is list && data.dependencies.size() <= 15
         && data.features is list && data.features.size() <= 15
@@ -96,14 +96,16 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'name', 'channel', 'category', 'subject', 'body',
-          'createdAt', 'updatedAt'
+          'id', 'ownerId', 'name', 'useCase', 'channel', 'category', 'context',
+          'subject', 'body', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id) && data.id == templateId
         && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('useCase' in data) || (data.useCase is string && data.useCase.size() <= 160))
         && data.channel in ['email', 'chat']
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('context' in data) || (data.context is string && data.context.size() <= 1000))
         && data.subject is string && data.subject.size() <= 200
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
         && data.createdAt is timestamp
@@ -116,14 +118,31 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'topicName', 'helpArticleUrl', 'commandsText',
+          'id', 'ownerId', 'topicName', 'summary', 'helpArticleUrl', 'commandsText',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id) && data.id == entryId
         && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.topicName is string && data.topicName.size() >= 1 && data.topicName.size() <= 140
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 2000))
         && data.helpArticleUrl is string && data.helpArticleUrl.size() <= 400
         && data.commandsText is string && data.commandsText.size() <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCannedComment(data, commentId, userId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'category', 'body', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'category', 'body', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == commentId
+        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -187,7 +206,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'channel', 'category', 'subject', 'body', 'updatedAt'
+          'name', 'useCase', 'channel', 'category', 'context', 'subject', 'body', 'updatedAt'
         ]);
 
       allow delete: if isOwnerPath(userId) && isValidId(userId) && isValidId(templateId)
@@ -215,10 +234,39 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'topicName', 'helpArticleUrl', 'commandsText', 'updatedAt'
+          'topicName', 'summary', 'helpArticleUrl', 'commandsText', 'updatedAt'
         ]);
 
       allow delete: if isOwnerPath(userId) && isValidId(userId) && isValidId(entryId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/cannedComments/{commentId} {
+      allow get: if isOwnerPath(userId) && isValidId(userId) && isValidId(commentId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isOwnerPath(userId) && isValidId(userId)
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isOwnerPath(userId)
+        && isValidId(userId) && isValidId(commentId)
+        && isValidCannedComment(incoming(), commentId, userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwnerPath(userId)
+        && isValidId(userId) && isValidId(commentId)
+        && isValidCannedComment(incoming(), commentId, userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'body', 'updatedAt'
+        ]);
+
+      allow delete: if isOwnerPath(userId) && isValidId(userId) && isValidId(commentId)
         && existing().ownerId == request.auth.uid;
     }
   }

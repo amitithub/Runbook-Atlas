@@ -16,8 +16,9 @@ import {
   X,
 } from 'lucide-react';
 import { auth, signInWithGoogle, signOutUser } from './firebase';
-import { SEED_RUNBOOKS, SEED_TEMPLATES, TOPIC_PRESETS } from './data/seedData';
+import { SEED_RUNBOOKS, TOPIC_PRESETS } from './data/seedData';
 import type {
+  CannedComment,
   ChatMessage,
   CustomerTemplate,
   EnvironmentScope,
@@ -40,24 +41,29 @@ import {
   StaticBackendUnavailableError,
 } from './services/apiClient';
 import {
-  SEED_KNOWLEDGE,
+  createCloudCannedComment,
   createCloudRunbook,
   createCloudTemplate,
   createCloudKnowledge,
+  deleteCloudCannedComment,
   deleteCloudRunbook,
   deleteCloudTemplate,
   deleteCloudKnowledge,
+  loadLocalCannedComments,
   loadLocalChats,
   loadLocalRunbooks,
   loadLocalTemplates,
   loadLocalKnowledge,
+  saveLocalCannedComments,
   saveLocalChats,
   saveLocalRunbooks,
   saveLocalTemplates,
   saveLocalKnowledge,
+  subscribeUserCannedComments,
   subscribeUserRunbooks,
   subscribeUserTemplates,
   subscribeUserKnowledge,
+  updateCloudCannedComment,
   updateCloudRunbook,
   updateCloudRunbookChecklist,
   updateCloudTemplate,
@@ -89,9 +95,12 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
 
-  // Runbooks, Templates & Knowledge CRUD state
+  // Runbooks, Templates, Canned Comments & Knowledge CRUD state
   const [runbooks, setRunbooks] = useState<Runbook[]>(() => loadLocalRunbooks());
   const [templates, setTemplates] = useState<CustomerTemplate[]>(() => loadLocalTemplates());
+  const [cannedComments, setCannedComments] = useState<CannedComment[]>(() =>
+    loadLocalCannedComments()
+  );
   const [knowledgeEntries, setKnowledgeEntries] = useState<KnowledgeEntry[]>(() => loadLocalKnowledge());
   const [activeRunbookId, setActiveRunbookId] = useState<string>(() => {
     const initial = loadLocalRunbooks();
@@ -134,9 +143,9 @@ export default function App() {
     }
   };
 
-  // Lookup & Filter state
+  // Lookup & Filter state (starts empty so inputs show placeholders only)
   const [searchQuery, setSearchQuery] = useState('');
-  const [productInput, setProductInput] = useState('Tableau Next');
+  const [productInput, setProductInput] = useState('');
   const [topicInput, setTopicInput] = useState('');
   const [envInput, setEnvInput] = useState<EnvironmentScope>('all');
   const [osFilter, setOsFilter] = useState<EnvironmentScope>('all');
@@ -216,23 +225,23 @@ export default function App() {
     if (!user) {
       setRunbooks(loadLocalRunbooks());
       setTemplates(loadLocalTemplates());
+      setCannedComments(loadLocalCannedComments());
       setKnowledgeEntries(loadLocalKnowledge());
       return;
     }
 
+    // Signed-in users start with their own Firestore records (empty placeholders only; no auto-seeded sample data)
+    setProductInput('');
+    setTopicInput('');
+    setEnvInput('all');
+
     const unsubRunbooks = subscribeUserRunbooks(
       user.uid,
       (cloudRunbooks) => {
-        if (cloudRunbooks.length === 0) {
-          void Promise.all(
-            SEED_RUNBOOKS.map((rb) => createCloudRunbook(user.uid, { ...rb, ownerId: user.uid }))
-          ).catch(() => {});
-        } else {
-          setRunbooks(cloudRunbooks);
-          setActiveRunbookId((curr) =>
-            cloudRunbooks.some((r) => r.id === curr) ? curr : cloudRunbooks[0].id
-          );
-        }
+        setRunbooks(cloudRunbooks);
+        setActiveRunbookId((curr) =>
+          cloudRunbooks.some((r) => r.id === curr) ? curr : cloudRunbooks[0]?.id || ''
+        );
       },
       (err) => setSyncNotice(`Cloud sync error: ${err.message}`)
     );
@@ -240,27 +249,23 @@ export default function App() {
     const unsubTemplates = subscribeUserTemplates(
       user.uid,
       (cloudTemplates) => {
-        if (cloudTemplates.length === 0) {
-          void Promise.all(
-            SEED_TEMPLATES.map((t) => createCloudTemplate(user.uid, { ...t, ownerId: user.uid }))
-          ).catch(() => {});
-        } else {
-          setTemplates(cloudTemplates);
-        }
+        setTemplates(cloudTemplates);
       },
       (err) => setSyncNotice(`Template sync error: ${err.message}`)
+    );
+
+    const unsubCanned = subscribeUserCannedComments(
+      user.uid,
+      (cloudComments) => {
+        setCannedComments(cloudComments);
+      },
+      (err) => setSyncNotice(`Canned comment sync error: ${err.message}`)
     );
 
     const unsubKnowledge = subscribeUserKnowledge(
       user.uid,
       (cloudKnowledge) => {
-        if (cloudKnowledge.length === 0) {
-          void Promise.all(
-            SEED_KNOWLEDGE.map((k) => createCloudKnowledge(user.uid, { ...k, ownerId: user.uid }))
-          ).catch(() => {});
-        } else {
-          setKnowledgeEntries(cloudKnowledge);
-        }
+        setKnowledgeEntries(cloudKnowledge);
       },
       (err) => setSyncNotice(`Knowledge sync error: ${err.message}`)
     );
@@ -268,6 +273,7 @@ export default function App() {
     return () => {
       unsubRunbooks();
       unsubTemplates();
+      unsubCanned();
       unsubKnowledge();
     };
   }, [user, authReady]);
@@ -281,14 +287,6 @@ export default function App() {
     () => runbooks.find((r) => r.id === activeRunbookId) || runbooks[0] || null,
     [runbooks, activeRunbookId]
   );
-
-  useEffect(() => {
-    if (activeRunbook) {
-      setProductInput(activeRunbook.product);
-      setTopicInput(activeRunbook.topic);
-      setEnvInput(activeRunbook.environmentScope);
-    }
-  }, [activeRunbookId]);
 
   const filteredLibrary = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -511,6 +509,43 @@ export default function App() {
     }
   };
 
+  // --- Canned Comments CRUD Handlers ---
+  const handleCreateCannedComment = async (comment: CannedComment) => {
+    if (user) {
+      await createCloudCannedComment(user.uid, { ...comment, ownerId: user.uid });
+    } else {
+      setCannedComments((prev) => {
+        const next = [comment, ...prev];
+        saveLocalCannedComments(next);
+        return next;
+      });
+    }
+  };
+
+  const handleUpdateCannedComment = async (comment: CannedComment) => {
+    if (user) {
+      await updateCloudCannedComment(user.uid, comment);
+    } else {
+      setCannedComments((prev) => {
+        const next = prev.map((c) => (c.id === comment.id ? comment : c));
+        saveLocalCannedComments(next);
+        return next;
+      });
+    }
+  };
+
+  const handleDeleteCannedComment = async (id: string) => {
+    if (user) {
+      await deleteCloudCannedComment(user.uid, id);
+    } else {
+      setCannedComments((prev) => {
+        const next = prev.filter((c) => c.id !== id);
+        saveLocalCannedComments(next);
+        return next;
+      });
+    }
+  };
+
   const handleAuthToggle = async () => {
     setSyncNotice('');
     try {
@@ -655,7 +690,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    const blank = createBlankRunbook(user?.uid || 'guest');
+                    const blank = createBlankRunbook(user?.uid || 'guest', '', '', 'all');
+                    blank.summary = '';
                     setEditingRunbook({ runbook: blank, isNew: true });
                     setMobileNavOpen(false);
                   }}
@@ -686,6 +722,9 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setActiveRunbookId(rb.id);
+                      setProductInput(rb.product);
+                      setTopicInput(rb.topic);
+                      setEnvInput(rb.environmentScope);
                       setActiveTab('runbooks');
                       setMobileNavOpen(false);
                     }}
@@ -939,11 +978,15 @@ export default function App() {
             {activeTab === 'templates' && (
               <TemplatesStudio
                 templates={templates}
+                cannedComments={cannedComments}
                 activeRunbook={activeRunbook}
                 ownerId={user?.uid || 'guest'}
                 onCreateTemplate={(tpl) => void handleCreateTemplate(tpl)}
                 onUpdateTemplate={(tpl) => void handleUpdateTemplate(tpl)}
                 onDeleteTemplate={(id) => void handleDeleteTemplate(id)}
+                onCreateCannedComment={(c) => void handleCreateCannedComment(c)}
+                onUpdateCannedComment={(c) => void handleUpdateCannedComment(c)}
+                onDeleteCannedComment={(id) => void handleDeleteCannedComment(id)}
               />
             )}
 
@@ -951,6 +994,7 @@ export default function App() {
               <KnowledgeStudio
                 knowledgeEntries={knowledgeEntries}
                 ownerId={user?.uid || 'guest'}
+                selectedProvider={selectedProvider}
                 onCreateEntry={(entry) => void handleCreateKnowledge(entry)}
                 onUpdateEntry={(entry) => void handleUpdateKnowledge(entry)}
                 onDeleteEntry={(id) => void handleDeleteKnowledge(id)}

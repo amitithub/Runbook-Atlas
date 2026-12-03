@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Download, Globe } from 'lucide-react';
+import { Check, Copy, Download } from 'lucide-react';
 
 const BROWSER_MATRIX = [
   {
@@ -108,7 +108,7 @@ export const ExtensionsHub: React.FC = () => {
     <div className="space-y-8">
       <div className="border-b border-slate-200 dark:border-slate-800 pb-5">
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-          Browser Extensions &amp; GitHub Pages Deployment
+          Browser Extensions
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
           Compatibility breakdown across Chrome, Edge, Firefox, Safari, and Internet Explorer, plus downloadable Manifest V3 companion files.
@@ -208,25 +208,6 @@ export const ExtensionsHub: React.FC = () => {
             {copiedKey === 'bm' ? 'Copied Bookmarklet' : 'Copy Bookmarklet URL'}
           </button>
         </div>
-      </section>
-
-      {/* GitHub Pages Automation Summary */}
-      <section className="border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-3">
-        <div className="flex items-center gap-2">
-          <Globe className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            GitHub Pages CI/CD Automation (F-15)
-          </h2>
-        </div>
-        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          This repository includes an automated GitHub Actions pipeline (<code className="text-xs">.github/workflows/deploy-pages.yml</code>) that runs TypeScript lint checks, executes the full Vitest unit &amp; Express integration test suite, builds the static Vite bundle with repository base path, and deploys directly to GitHub Pages.
-        </p>
-        <ul className="list-disc pl-5 text-sm text-slate-700 dark:text-slate-300 space-y-1">
-          <li>Firebase Authentication and Firestore cross-device sync operate natively from GitHub Pages.</li>
-          <li>
-            Set repository variable <code className="text-xs">VITE_API_BASE_URL</code> to point your static GitHub Pages frontend to your hosted Express AI proxy (keeping all provider keys safely on the server).
-          </li>
-        </ul>
       </section>
     </div>
   );

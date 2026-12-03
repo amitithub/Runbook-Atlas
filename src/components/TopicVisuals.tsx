@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import mermaid from 'mermaid';
 import {
   Check,
@@ -32,16 +32,82 @@ const BRANCH_ACCENTS: Record<MindMapBranch['category'], string> = {
   limitations: 'border-l-rose-600 dark:border-l-rose-400',
 };
 
+function sanitizeSvgElement(rawSvg: string, maxHeightPx: number): SVGSVGElement | null {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawSvg, 'image/svg+xml');
+    const svg = doc.querySelector('svg');
+    if (!svg) return null;
+
+    // Strip any unsafe elements or event/script attributes defensively
+    svg.querySelectorAll('script, iframe, object, embed').forEach((el) => el.remove());
+    const allEls = [svg, ...Array.from(svg.querySelectorAll('*'))];
+    for (const el of allEls) {
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim().toLowerCase();
+        if (name.startsWith('on') || val.startsWith('javascript:')) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+
+    const vb = svg.getAttribute('viewBox');
+    if (vb) {
+      const parts = vb.trim().split(/[\s,]+/).map(Number);
+      if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+        svg.setAttribute('width', String(Math.ceil(parts[2])));
+        svg.setAttribute('height', String(Math.ceil(parts[3])));
+      }
+    }
+
+    svg.style.maxWidth = '100%';
+    svg.style.maxHeight = `${maxHeightPx}px`;
+    svg.style.width = 'auto';
+    svg.style.height = 'auto';
+    svg.style.display = 'block';
+
+    return document.importNode(svg, true);
+  } catch {
+    return null;
+  }
+}
+
+function pickBestVisualMode(runbook: Runbook): 'flow' | 'map' {
+  const text = `${runbook.product} ${runbook.topic}`.toLowerCase();
+  const hasFlowKeywords = /\b(flow|pipeline|stream|triage|crash|error|troubleshoot|backup|restore|login|sync|diagnostic|sequence|workflow|step|limit)\b/.test(
+    text
+  );
+  const hasArchKeywords = /\b(architecture|semantic|governance|permission|overview|component|topology|model|structure|design|matrix)\b/.test(
+    text
+  );
+  const diagram = (runbook.mermaidDiagram || '').trim();
+  const edgeCount = (diagram.match(/-->|-\.-|==>/g) || []).length;
+  const branchCount = buildMindMapFromRunbook(runbook).length;
+
+  if (hasArchKeywords && !hasFlowKeywords && branchCount >= 3) {
+    return 'map';
+  }
+  if (edgeCount >= 3 || hasFlowKeywords) {
+    return 'flow';
+  }
+  return branchCount >= 3 ? 'map' : 'flow';
+}
+
 export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) => {
-  const [viewMode, setViewMode] = useState<'flow' | 'map'>('flow');
+  const [viewMode, setViewMode] = useState<'flow' | 'map'>(() => pickBestVisualMode(runbook));
   const [direction, setDirection] = useState<'LR' | 'TD'>('LR');
   const [zoom, setZoom] = useState<number>(100);
   const [expanded, setExpanded] = useState(false);
 
+  useEffect(() => {
+    setViewMode(pickBestVisualMode(runbook));
+  }, [runbook.id]);
+
   const [svgMarkup, setSvgMarkup] = useState<string>('');
-  const [svgPreviewUrl, setSvgPreviewUrl] = useState<string>('');
   const [renderError, setRenderError] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const svgHostRef = useRef<HTMLDivElement>(null);
   const uniqueId = useId().replace(/[^a-zA-Z0-9]/g, '');
 
   const safeMermaid = useMemo(() => {
@@ -50,10 +116,11 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
   }, [runbook.mermaidDiagram, runbook.product, runbook.topic, direction]);
 
   const branches = useMemo(() => buildMindMapFromRunbook(runbook), [runbook]);
+  const stageHeightClass = expanded ? 'h-[400px]' : 'h-[235px]';
+  const maxSvgHeightPx = expanded ? 360 : 200;
 
   useEffect(() => {
     let cancelled = false;
-    let createdUrl = '';
 
     async function renderDiagram() {
       try {
@@ -99,41 +166,39 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
         const renderId = `mm_flow_${uniqueId}_${Date.now()}`;
         const { svg } = await mermaid.render(renderId, safeMermaid);
         if (!cancelled) {
-          // Ensure explicit pixel width/height on the SVG root so blob <img> never collapses to 0px in flex containers
-          let sizedSvg = svg;
-          const vbMatch = svg.match(/viewBox=["'][\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)["']/i);
-          if (vbMatch) {
-            const vbW = Math.max(120, Math.ceil(Number(vbMatch[1])));
-            const vbH = Math.max(80, Math.ceil(Number(vbMatch[2])));
-            sizedSvg = svg.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
-              const cleanedAttrs = attrs
-                .replace(/\swidth=["'][^"']*["']/gi, '')
-                .replace(/\sheight=["'][^"']*["']/gi, '');
-              return `<svg${cleanedAttrs} width="${vbW}" height="${vbH}">`;
-            });
-          }
-
-          const blob = new Blob([sizedSvg], { type: 'image/svg+xml;charset=utf-8' });
-          createdUrl = URL.createObjectURL(blob);
-          setSvgMarkup(sizedSvg);
-          setSvgPreviewUrl(createdUrl);
+          setSvgMarkup(svg);
           setRenderError('');
         }
       } catch (err) {
         if (!cancelled) {
           setRenderError(err instanceof Error ? err.message : 'Unable to render Mermaid diagram.');
           setSvgMarkup('');
-          setSvgPreviewUrl('');
         }
       }
     }
 
-    void renderDiagram();
+    if (viewMode === 'flow') {
+      void renderDiagram();
+    }
     return () => {
       cancelled = true;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [safeMermaid, theme, uniqueId]);
+  }, [safeMermaid, theme, uniqueId, viewMode]);
+
+  useEffect(() => {
+    const host = svgHostRef.current;
+    if (!host) return;
+    if (!svgMarkup || renderError || viewMode !== 'flow') {
+      host.replaceChildren();
+      return;
+    }
+    const cleanSvg = sanitizeSvgElement(svgMarkup, maxSvgHeightPx);
+    if (cleanSvg) {
+      host.replaceChildren(cleanSvg);
+    } else {
+      host.replaceChildren();
+    }
+  }, [svgMarkup, renderError, maxSvgHeightPx, viewMode]);
 
   const handleCopyMermaid = async () => {
     try {
@@ -158,9 +223,6 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
     link.click();
     URL.revokeObjectURL(url);
   };
-
-  const stageHeightClass = expanded ? 'h-[400px]' : 'h-[235px]';
-  const imageMaxHeightPx = expanded ? 360 : 200;
 
   return (
     <section
@@ -196,7 +258,7 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
               }`}
             >
               <GitBranch className="w-3 h-3" />
-              Flow
+              Flow Diagram
             </button>
             <button
               type="button"
@@ -208,13 +270,12 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
               }`}
             >
               <Network className="w-3 h-3" />
-              Topic Map
+              Visual Architecture
             </button>
           </div>
 
           {viewMode === 'flow' && (
             <>
-              {/* Direction Toggle */}
               <div className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md text-xs">
                 <button
                   type="button"
@@ -242,7 +303,6 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
                 </button>
               </div>
 
-              {/* Zoom & Expand Controls */}
               <div className="inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-md bg-white dark:bg-slate-900 text-xs">
                 <button
                   type="button"
@@ -314,21 +374,21 @@ export const TopicVisuals: React.FC<TopicVisualsProps> = ({ runbook, theme }) =>
                 {safeMermaid}
               </pre>
             </div>
-          ) : svgPreviewUrl ? (
-            <div
-              className="flex items-center justify-center w-full h-full origin-center transition-transform duration-150"
-              style={{ transform: `scale(${zoom / 100})` }}
-            >
-              <img
-                src={svgPreviewUrl}
-                alt={`Flowchart diagram for ${runbook.product}: ${runbook.topic}`}
-                referrerPolicy="no-referrer"
-                style={{ maxHeight: `${imageMaxHeightPx}px` }}
-                className="block max-w-full h-auto object-contain select-none"
-              />
-            </div>
           ) : (
-            <p className="text-xs text-slate-500 dark:text-slate-400">Rendering flow diagram...</p>
+            <div
+              className="w-full h-full flex items-center justify-center"
+              style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'center center' }}
+            >
+              <div
+                ref={svgHostRef}
+                role="img"
+                aria-label={`Flowchart diagram for ${runbook.product}: ${runbook.topic}`}
+                className="flex items-center justify-center w-full"
+              />
+              {!svgMarkup && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">Rendering flow diagram...</p>
+              )}
+            </div>
           )}
         </div>
       ) : (

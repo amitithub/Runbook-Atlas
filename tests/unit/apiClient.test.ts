@@ -114,4 +114,55 @@ describe('apiClient 405 static-host handling & BYOK fallback', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[1][0])).toContain('generativelanguage.googleapis.com');
   });
+
+  it('falls back to direct BYOK when server returns 400 GEMINI_API_KEY is not configured', async () => {
+    saveSessionByokConfig({
+      provider: 'gemini',
+      apiKey: 'test-gemini-byok-key',
+    });
+
+    const runbookPayload = {
+      summary: 'Recovered via BYOK on server 400',
+      needsMoreDetails: false,
+      clarifyingQuestions: [],
+      confidenceScore: { overall: 9, clarity: 9, grounding: 9, completeness: 9, rationale: 'OK' },
+      dependencies: [],
+      features: [],
+      keyTakeaways: [],
+      limitations: [],
+      commands: [],
+      troubleshooting: [],
+      logDirectories: [],
+      helpLinks: [],
+      mermaidDiagram: 'flowchart LR\nA["Start"] --> B["End"]',
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: 'GEMINI_API_KEY is not configured. Add it in Settings > Secrets.' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify(runbookPayload) }] } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const rb = await generateRunbookApi({
+      product: 'Docker',
+      topic: 'Networking',
+      environmentScope: 'linux',
+      provider: 'gemini',
+    });
+
+    expect(rb.summary).toBe('Recovered via BYOK on server 400');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

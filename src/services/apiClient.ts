@@ -8,6 +8,7 @@ import {
 } from '../utils/runbookUtils';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const BYOK_STORAGE_KEY = 'runbook_atlas_byok_v1';
 const BYOK_SESSION_KEY = 'runbook_atlas_byok_session_v1';
 
 export interface SessionByokConfig {
@@ -28,8 +29,9 @@ export class StaticBackendUnavailableError extends Error {
 
 export function loadSessionByokConfig(): SessionByokConfig | null {
   try {
-    if (typeof sessionStorage === 'undefined') return null;
-    const raw = sessionStorage.getItem(BYOK_SESSION_KEY);
+    const raw =
+      (typeof localStorage !== 'undefined' ? localStorage.getItem(BYOK_STORAGE_KEY) : null) ||
+      (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(BYOK_SESSION_KEY) : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SessionByokConfig>;
     if (!parsed.apiKey?.trim() || !parsed.provider) return null;
@@ -46,20 +48,22 @@ export function loadSessionByokConfig(): SessionByokConfig | null {
 
 export function saveSessionByokConfig(config: SessionByokConfig): void {
   try {
-    if (typeof sessionStorage === 'undefined') return;
     if (!config.apiKey.trim()) {
-      sessionStorage.removeItem(BYOK_SESSION_KEY);
+      clearSessionByokConfig();
       return;
     }
-    sessionStorage.setItem(
-      BYOK_SESSION_KEY,
-      JSON.stringify({
-        provider: config.provider,
-        apiKey: config.apiKey.trim(),
-        baseUrl: config.baseUrl?.trim() || undefined,
-        model: config.model?.trim() || undefined,
-      })
-    );
+    const serialized = JSON.stringify({
+      provider: config.provider,
+      apiKey: config.apiKey.trim(),
+      baseUrl: config.baseUrl?.trim() || undefined,
+      model: config.model?.trim() || undefined,
+    });
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(BYOK_STORAGE_KEY, serialized);
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(BYOK_SESSION_KEY, serialized);
+    }
   } catch {
     // Ignore storage restrictions
   }
@@ -67,6 +71,9 @@ export function saveSessionByokConfig(config: SessionByokConfig): void {
 
 export function clearSessionByokConfig(): void {
   try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(BYOK_STORAGE_KEY);
+    }
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(BYOK_SESSION_KEY);
     }
@@ -113,8 +120,13 @@ async function callDirectByok(params: {
   const { byok, systemInstruction, prompt } = params;
 
   if (byok.provider === 'gemini') {
-    const primary = byok.model || 'gemini-4-hydrogen';
-    const fallback = 'gemini-3.1-flash-lite';
+    const candidates = Array.from(
+      new Set([
+        byok.model || 'gemini-4-hydrogen',
+        'gemini-3.1-flash-lite',
+        'gemini-2.5-flash',
+      ])
+    );
 
     const invokeGeminiRest = async (model: string): Promise<string> => {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(byok.apiKey)}`;
@@ -141,17 +153,21 @@ async function callDirectByok(params: {
       return text;
     };
 
-    try {
-      const text = await invokeGeminiRest(primary);
-      return { text, modelUsed: primary, usedFallback: false };
-    } catch (err) {
-      const status = (err as { status?: number })?.status;
-      if (status === 429 || status === 503 || status === 404) {
-        const text = await invokeGeminiRest(fallback);
-        return { text, modelUsed: fallback, usedFallback: true };
+    let lastErr: unknown;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const model = candidates[i];
+      try {
+        const text = await invokeGeminiRest(model);
+        return { text, modelUsed: model, usedFallback: i > 0 };
+      } catch (err) {
+        lastErr = err;
+        const status = (err as { status?: number })?.status;
+        if (status !== 429 && status !== 503 && status !== 404 && status !== 400) {
+          throw err;
+        }
       }
-      throw err;
     }
+    throw lastErr instanceof Error ? lastErr : new Error('Gemini API request failed.');
   }
 
   const baseUrl =
@@ -413,7 +429,7 @@ export async function generateRunbookApi(params: {
       );
     }
 
-    const systemInstruction = `You are a Principal Enterprise Support & SRE Technical Writer. Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}, dependencies [{name, role, required}], features [{name, description}], keyTakeaways [string], limitations [{title, detail, severity}], expectedBehavior {status, summary}, commands [{title, syntax, example, explanation, os}], troubleshooting [{symptom, probableCause, steps, verificationCommand}], logDirectories [{path, os, purpose, keyFiles}], helpLinks [{title, url, sourceType}], mermaidDiagram (compact flowchart LR with short quoted node labels).`;
+    const systemInstruction = `You are a Principal Enterprise Support & SRE Technical Writer. Return strictly valid JSON with keys: summary, needsMoreDetails, clarifyingQuestions, confidenceScore {overall, clarity, grounding, completeness, rationale}, dependencies [{name, role, required}], features [{name, description}], keyTakeaways [string], limitations [{title, detail, severity}], expectedBehavior {status, summary}, commands [{title, syntax, example, explanation, os}], troubleshooting [{symptom, probableCause, steps, verificationCommand}], logDirectories [{path, os, purpose, keyFiles}], helpLinks [{title, url, sourceType}], mermaidDiagram (compact flowchart LR representing either the system architecture or troubleshooting flow, whichever fits the topic best, with short quoted node labels).`;
     const prompt = `Create an operational runbook for Product: ${params.product}, Topic: ${params.topic}, Environment: ${params.environmentScope}${params.extraContext ? `, Extra context: ${params.extraContext}` : ''}. Include only official vendor https:// documentation links.`;
 
     const direct = await callDirectByok({ byok, systemInstruction, prompt });
@@ -500,4 +516,52 @@ export async function sendAssistantApi(params: {
       usedFallback: direct.usedFallback,
     };
   }
+}
+
+export async function draftKnowledgeWithAiApi(params: {
+  topicName: string;
+  helpArticleUrl?: string;
+  existingSummary?: string;
+  existingCommands?: string;
+  provider: ProviderId;
+}): Promise<{ summary: string; commandsText: string }> {
+  const prompt = [
+    `Topic Name: ${params.topicName}`,
+    params.helpArticleUrl ? `Help Article URL: ${params.helpArticleUrl}` : '',
+    params.existingSummary ? `Current Summary: ${params.existingSummary}` : '',
+    params.existingCommands ? `Current Commands: ${params.existingCommands}` : '',
+    'Provide (1) a clear, concise technical Summary (2-4 sentences) and (2) practical CLI/API reference commands.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const reply = await sendAssistantApi({
+    endpoint: 'chat',
+    message: `${prompt}\nFormat your answer clearly with a short summary paragraph followed by reference commands.`,
+    provider: params.provider,
+    runbookContext: {
+      product: params.topicName,
+      topic: params.topicName,
+      environmentScope: 'all',
+      summary: params.existingSummary || '',
+      logDirectories: [],
+    },
+    history: [],
+  });
+
+  const answer = reply.answer.trim();
+  const fenceMatch = answer.match(/```(?:\w+)?\n([\s\S]*?)```/);
+  if (fenceMatch) {
+    const commandsText = fenceMatch[1].trim();
+    const summary = answer.replace(fenceMatch[0], '').replace(/\n{3,}/g, '\n\n').trim();
+    return {
+      summary: summary || params.existingSummary || answer.slice(0, 400),
+      commandsText: commandsText || params.existingCommands || '',
+    };
+  }
+
+  return {
+    summary: answer.slice(0, 1200),
+    commandsText: params.existingCommands || '',
+  };
 }

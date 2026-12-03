@@ -12,12 +12,13 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { SEED_RUNBOOKS, SEED_TEMPLATES } from '../data/seedData';
-import type { ChatMessage, CustomerTemplate, KnowledgeEntry, Runbook } from '../types';
+import type { CannedComment, ChatMessage, CustomerTemplate, KnowledgeEntry, Runbook } from '../types';
 import { buildMindMapFromRunbook, normalizeConfidenceScore, sanitizeMermaidCode } from '../utils/runbookUtils';
 
 const LS_RUNBOOKS_KEY = 'runbook_atlas_runbooks_v1';
 const LS_TEMPLATES_KEY = 'runbook_atlas_templates_v1';
 const LS_CHATS_KEY = 'runbook_atlas_chats_v1';
+const LS_CANNED_COMMENTS_KEY = 'runbook_atlas_canned_comments_v1';
 
 function toIsoString(val: unknown): string {
   if (val instanceof Timestamp) return val.toDate().toISOString();
@@ -69,8 +70,10 @@ function clampTemplateForFirestore(template: CustomerTemplate, userId: string, i
     id: safeId,
     ownerId: userId,
     name: template.name.trim().slice(0, 120) || 'Untitled Template',
+    useCase: (template.useCase || '').trim().slice(0, 160),
     channel: template.channel === 'chat' ? 'chat' : 'email',
     category: template.category.trim().slice(0, 80) || 'General',
+    context: (template.context || '').trim().slice(0, 1000),
     subject: (template.subject || '').trim().slice(0, 200),
     body: template.body.trim().slice(0, 4000) || 'Hello {{customer_name}},',
     updatedAt: serverTimestamp(),
@@ -295,6 +298,8 @@ export const SEED_KNOWLEDGE: KnowledgeEntry[] = [
     id: 'kn_1',
     ownerId: 'guest',
     topicName: 'Tableau Next Workspace Permissions',
+    summary:
+      'Workspace permissions in Tableau Next require both the Tableau Next User/Creator permission set and underlying Data Space DMO read permissions in Data 360.',
     helpArticleUrl: 'https://help.tableau.com/',
     commandsText: 'sf org login web --alias prod\nsf data query --query "SELECT Assignee.Username FROM PermissionSetAssignment"',
     createdAt: '2026-12-01T10:00:00.000Z',
@@ -304,6 +309,8 @@ export const SEED_KNOWLEDGE: KnowledgeEntry[] = [
     id: 'kn_2',
     ownerId: 'guest',
     topicName: 'Salesforce Flow Governor Limits Triage',
+    summary:
+      'Record-triggered flows share transaction limits (100 SOQL, 150 DML, 2,000 elements). Keep Data elements outside Loops and prefer Before-Save Fast Field Updates.',
     helpArticleUrl: 'https://help.salesforce.com/s/',
     commandsText: 'sf apex run --file scripts/apex/checkLimits.apex --target-org prod\nsf data query --query "SELECT Id, NumberOfErrors FROM FlowExecutionErrorEvent"',
     createdAt: '2026-12-01T10:30:00.000Z',
@@ -338,7 +345,8 @@ function clampKnowledgeForFirestore(entry: KnowledgeEntry, userId: string, isCre
     id: safeId,
     ownerId: userId,
     topicName: entry.topicName.trim().slice(0, 140) || 'Topic',
-    helpArticleUrl: entry.helpArticleUrl.trim().slice(0, 400) || 'https://help.salesforce.com/s/',
+    summary: (entry.summary || '').trim().slice(0, 2000),
+    helpArticleUrl: entry.helpArticleUrl.trim().slice(0, 400) || '',
     commandsText: entry.commandsText.trim().slice(0, 5000) || '',
     updatedAt: serverTimestamp(),
   };
@@ -354,7 +362,7 @@ export function subscribeUserKnowledge(
   onError?: (err: Error) => void
 ): () => void {
   const path = `users/${userId}/knowledge`;
-  const q = query(collection(db, 'users', userId, 'knowledge'));
+  const q = query(collection(db, path), where('ownerId', '==', userId));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -364,6 +372,7 @@ export function subscribeUserKnowledge(
           id: d.id,
           ownerId: userId,
           topicName: String(data.topicName || ''),
+          summary: String(data.summary || ''),
           helpArticleUrl: String(data.helpArticleUrl || ''),
           commandsText: String(data.commandsText || ''),
           createdAt: toIsoString(data.createdAt),
@@ -411,6 +420,132 @@ export async function deleteCloudKnowledge(userId: string, entryId: string): Pro
   const path = `users/${userId}/knowledge/${safeId}`;
   try {
     await deleteDoc(doc(db, 'users', userId, 'knowledge', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Canned Comments Storage & Sync ---
+
+export const SEED_CANNED_COMMENTS: CannedComment[] = [
+  {
+    id: 'cc_1',
+    ownerId: 'guest',
+    title: 'Acknowledge & Request Logs',
+    category: 'Initial Triage',
+    body: 'Thanks for sharing the details. Could you please attach the relevant error snippet and exact UTC timestamp so we can confirm the root cause?',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z',
+  },
+  {
+    id: 'cc_2',
+    ownerId: 'guest',
+    title: 'Confirm Permission Fix Applied',
+    category: 'Access & Permissions',
+    body: 'Please verify the updated Permission Set and Data Space read access, then refresh your workspace and let us know if the issue persists.',
+    createdAt: '2026-12-01T10:15:00.000Z',
+    updatedAt: '2026-12-01T10:15:00.000Z',
+  },
+];
+
+export function loadLocalCannedComments(): CannedComment[] {
+  try {
+    const raw = localStorage.getItem(LS_CANNED_COMMENTS_KEY);
+    if (!raw) return SEED_CANNED_COMMENTS;
+    const parsed = JSON.parse(raw) as CannedComment[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : SEED_CANNED_COMMENTS;
+  } catch {
+    return SEED_CANNED_COMMENTS;
+  }
+}
+
+export function saveLocalCannedComments(comments: CannedComment[]): void {
+  try {
+    localStorage.setItem(LS_CANNED_COMMENTS_KEY, JSON.stringify(comments));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function clampCannedCommentForFirestore(comment: CannedComment, userId: string, isCreate: boolean) {
+  const safeId = comment.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const base = {
+    id: safeId,
+    ownerId: userId,
+    title: comment.title.trim().slice(0, 120) || 'Canned Comment',
+    category: comment.category.trim().slice(0, 80) || 'General',
+    body: comment.body.trim().slice(0, 2000) || '',
+    updatedAt: serverTimestamp(),
+  };
+  if (isCreate) {
+    return { ...base, createdAt: serverTimestamp() };
+  }
+  return base;
+}
+
+export function subscribeUserCannedComments(
+  userId: string,
+  onData: (comments: CannedComment[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = `users/${userId}/cannedComments`;
+  const q = query(collection(db, path), where('ownerId', '==', userId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: CannedComment[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: userId,
+          title: String(data.title || ''),
+          category: String(data.category || ''),
+          body: String(data.body || ''),
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      });
+      items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function createCloudCannedComment(userId: string, comment: CannedComment): Promise<void> {
+  const safeId = comment.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${userId}/cannedComments/${safeId}`;
+  try {
+    const payload = clampCannedCommentForFirestore(comment, userId, true);
+    await setDoc(doc(db, 'users', userId, 'cannedComments', safeId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudCannedComment(userId: string, comment: CannedComment): Promise<void> {
+  const safeId = comment.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${userId}/cannedComments/${safeId}`;
+  try {
+    const full = clampCannedCommentForFirestore(comment, userId, false);
+    const { id: _id, ownerId: _ownerId, ...editable } = full;
+    await updateDoc(doc(db, 'users', userId, 'cannedComments', safeId), editable);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudCannedComment(userId: string, commentId: string): Promise<void> {
+  const safeId = commentId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `users/${userId}/cannedComments/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'cannedComments', safeId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

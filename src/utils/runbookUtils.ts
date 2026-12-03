@@ -554,11 +554,13 @@ export function findBestKnowledgeMatch(
 
   for (const entry of entries) {
     const entryTopic = (entry.topicName || '').toLowerCase();
+    const entrySummary = (entry.summary || '').toLowerCase();
     const entryCommands = (entry.commandsText || '').toLowerCase();
     const entryUrl = (entry.helpArticleUrl || '').toLowerCase();
     const entryTopicTokens = new Set(tokenizeForMatch(entryTopic));
     const entryAllTokens = new Set([
       ...entryTopicTokens,
+      ...tokenizeForMatch(entrySummary),
       ...tokenizeForMatch(entryCommands),
       ...tokenizeForMatch(entryUrl),
     ]);
@@ -721,7 +723,9 @@ export function buildRunbookFromKnowledgeEntry(
     product: params.product,
     topic: params.topic || entry.topicName,
     environmentScope: params.environmentScope,
-    summary: `Loaded directly from Knowledge Base ("${entry.topicName}") without invoking an AI model. Reference article: ${entry.helpArticleUrl}`,
+    summary: entry.summary?.trim()
+      ? entry.summary.trim()
+      : `Loaded directly from Knowledge Base ("${entry.topicName}") without invoking an AI model. Reference article: ${entry.helpArticleUrl}`,
     dependencies: [
       {
         name: 'Knowledge Base Article',
@@ -836,13 +840,16 @@ export function findBestRunbookMatch(
 }
 
 export function formatKnowledgeAssistantAnswer(entry: KnowledgeEntry, question: string): string {
+  const summaryBlock = entry.summary?.trim() ? `\n\nSummary:\n${entry.summary.trim()}` : '';
   const commandsBlock = entry.commandsText.trim()
     ? `\n\nReference Commands:\n\`\`\`\n${entry.commandsText.trim()}\n\`\`\``
     : '';
   return [
     `Found a direct match in your Knowledge Base for "${entry.topicName}" (fetched directly without calling an AI model).`,
     question ? `\nMatched query: ${question.slice(0, 140)}` : '',
-    `\nHelp Article: ${entry.helpArticleUrl}${commandsBlock}`,
+    summaryBlock,
+    entry.helpArticleUrl ? `\nHelp Article: ${entry.helpArticleUrl}` : '',
+    commandsBlock,
   ]
     .filter(Boolean)
     .join('');

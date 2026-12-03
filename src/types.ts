@@ -105,9 +105,21 @@ export interface CustomerTemplate {
   id: string;
   ownerId: string;
   name: string;
+  useCase?: string;
   channel: 'email' | 'chat';
   category: string;
+  context?: string;
   subject?: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CannedComment {
+  id: string;
+  ownerId: string;
+  title: string;
+  category: string;
   body: string;
   createdAt: string;
   updatedAt: string;
@@ -117,6 +129,7 @@ export interface KnowledgeEntry {
   id: string;
   ownerId: string;
   topicName: string;
+  summary?: string;
   helpArticleUrl: string;
   commandsText: string;
   createdAt: string;

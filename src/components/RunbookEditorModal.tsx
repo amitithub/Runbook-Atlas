@@ -125,6 +125,7 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
                 maxLength={100}
                 value={product}
                 onChange={(e) => setProduct(e.target.value)}
+                placeholder="e.g., Tableau Next, Data 360, Linux"
                 className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -138,6 +139,7 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
                 maxLength={180}
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
+                placeholder="e.g., Workspace Permissions"
                 className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -168,6 +170,7 @@ export const RunbookEditorModal: React.FC<RunbookEditorModalProps> = ({
               maxLength={2000}
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
+              placeholder="Enter a short operational summary..."
               className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
             />
           </div>
